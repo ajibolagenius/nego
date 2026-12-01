@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { notifyUser } from '@/lib/notifications'
+import { checkRateLimit } from '@/lib/security'
 import { createClient } from '@/lib/supabase/server'
 
 export async function POST(request: NextRequest) {
@@ -9,6 +10,14 @@ export async function POST(request: NextRequest) {
 
         if (authError || !user) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+
+        const rateLimit = checkRateLimit(`message-send:${user.id}`, 60, 60_000)
+        if (!rateLimit.allowed) {
+            return NextResponse.json(
+                { error: 'Too many messages sent. Please slow down.' },
+                { status: 429, headers: { 'Retry-After': String(rateLimit.retryAfterSeconds) } }
+            )
         }
 
         const body = await request.json()

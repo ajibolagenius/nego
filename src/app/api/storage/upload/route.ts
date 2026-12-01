@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { putR2Object } from '@/lib/r2-server'
+import { checkRateLimit, detectAllowedMediaMagicBytes } from '@/lib/security'
 import { createClient } from '@/lib/supabase/server'
 
 const MAX_UPLOAD_BYTES = 26 * 1024 * 1024 // 26 MB (25 MB app cap + overhead)
@@ -30,11 +31,10 @@ const MIME_TO_EXT: Record<string, string> = {
 
 function sanitizeFilename(rawName: string, contentType: string): string {
     const base = rawName.split('/').pop()?.split('\\').pop() || 'upload'
-    const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 120)
-    const fallbackExt = MIME_TO_EXT[contentType] || 'bin'
-    if (!cleaned) return `file.${fallbackExt}`
-    if (!cleaned.includes('.')) return `${cleaned}.${fallbackExt}`
-    return cleaned
+    const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 100)
+    const ext = MIME_TO_EXT[contentType] || 'bin'
+    const stem = cleaned.replace(/\.[^.]+$/, '') || 'file'
+    return `${stem}.${ext}`
 }
 
 export async function POST(request: NextRequest) {
@@ -44,6 +44,14 @@ export async function POST(request: NextRequest) {
 
         if (!user) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+
+        const rateLimit = checkRateLimit(`storage-upload:${user.id}`, 30, 60_000)
+        if (!rateLimit.allowed) {
+            return NextResponse.json(
+                { error: 'Too many uploads. Please wait a minute.' },
+                { status: 429, headers: { 'Retry-After': String(rateLimit.retryAfterSeconds) } }
+            )
         }
 
         const { searchParams } = new URL(request.url)
@@ -99,6 +107,13 @@ export async function POST(request: NextRequest) {
             )
         }
 
+        if (!detectAllowedMediaMagicBytes(new Uint8Array(buffer), rawContentType)) {
+            return NextResponse.json(
+                { error: 'File content does not match declared media type' },
+                { status: 400 }
+            )
+        }
+
         const safeName = sanitizeFilename(rawFilename, rawContentType)
         const key = `${folder}/${Date.now()}_${safeName}`
 
@@ -112,7 +127,6 @@ export async function POST(request: NextRequest) {
         })
     } catch (error) {
         console.error('[R2 Upload] Failed:', error)
-        const message = error instanceof Error ? error.message : 'Failed to upload file'
-        return NextResponse.json({ error: message }, { status: 500 })
+        return NextResponse.json({ error: 'Failed to upload file' }, { status: 500 })
     }
 }

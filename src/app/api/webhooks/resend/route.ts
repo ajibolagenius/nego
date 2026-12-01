@@ -7,7 +7,15 @@ import { createApiClient } from '@/lib/supabase/api'
  * undeliverable or complained-about address stops being retried forever.
  * Resend signs webhooks using the Svix scheme: https://resend.com/docs/dashboard/webhooks/verify-webhooks-requests
  */
+const SVIX_TOLERANCE_SECONDS = 300
+
 function verifySvixSignature(secret: string, svixId: string, svixTimestamp: string, body: string, svixSignatureHeader: string): boolean {
+    const timestampSeconds = Number(svixTimestamp)
+    const nowSeconds = Math.floor(Date.now() / 1000)
+    if (!Number.isFinite(timestampSeconds) || Math.abs(nowSeconds - timestampSeconds) > SVIX_TOLERANCE_SECONDS) {
+        return false
+    }
+
     const secretBytes = Buffer.from(secret.replace(/^whsec_/, ''), 'base64')
     const signedContent = `${svixId}.${svixTimestamp}.${body}`
     const expectedSignature = crypto.createHmac('sha256', secretBytes).update(signedContent).digest('base64')

@@ -93,8 +93,8 @@ const nextConfig: NextConfig = {
                         value: 'DENY',
                     },
                     {
-                        key: 'X-XSS-Protection',
-                        value: '1; mode=block',
+                        key: 'Strict-Transport-Security',
+                        value: 'max-age=31536000; includeSubDomains; preload',
                     },
                     {
                         key: 'Referrer-Policy',
@@ -103,6 +103,10 @@ const nextConfig: NextConfig = {
                     {
                         key: 'Permissions-Policy',
                         value: 'camera=(self), microphone=(), geolocation=(self)',
+                    },
+                    {
+                        key: 'Content-Security-Policy',
+                        value: "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.paystack.co; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.paystack.co https://*.negoempire.live https://*.r2.dev; frame-src 'self' https://checkout.paystack.com https://js.paystack.co; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
                     },
                 ],
             },

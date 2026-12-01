@@ -1,6 +1,8 @@
-import { createClient } from '@/lib/supabase/server'
+import { Image as ImageIcon, MapPin } from 'lucide-react'
 import Link from 'next/link'
-import { MapPin, Image as ImageIcon } from 'lucide-react'
+import { redirect } from 'next/navigation'
+import { validateAdmin } from '@/lib/admin/validation'
+import { createClient } from '@/lib/supabase/server'
 import { Profile } from '@/types/database'
 
 interface TalentWithStats extends Profile {
@@ -10,6 +12,11 @@ interface TalentWithStats extends Profile {
 }
 
 export default async function HiddenTalentsPage() {
+  const { isValid } = await validateAdmin()
+  if (!isValid) {
+    redirect('/login?redirect=' + encodeURIComponent('/hidden/talents'))
+  }
+
   const supabase = await createClient()
 
   // Fetch all talents with media from the new stats view

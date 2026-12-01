@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getR2Bucket } from '@/lib/r2-server'
+import { createApiClient } from '@/lib/supabase/api'
+import { createClient } from '@/lib/supabase/server'
 
 const ALLOWED_PREFIXES = ['avatars/', 'media/'] as const
 
@@ -18,6 +20,55 @@ function resolveAllowedKey(segments: string[]): string | null {
     if (!key || key.includes('..') || key.includes('\\')) return null
     if (!ALLOWED_PREFIXES.some((prefix) => key.startsWith(prefix))) return null
     return key
+}
+
+async function authorizeObjectAccess(
+    objectKey: string
+): Promise<{ allowed: boolean; status: number; isPrivate: boolean }> {
+    if (!objectKey.startsWith('media/')) {
+        return { allowed: true, status: 200, isPrivate: false }
+    }
+
+    const apiClient = createApiClient()
+    const escapedKey = objectKey.replace(/[%_]/g, '\\$&')
+    const { data: premiumRows, error } = await apiClient
+        .from('media')
+        .select('id, talent_id')
+        .eq('is_premium', true)
+        .ilike('url', `%${escapedKey}%`)
+        .limit(5)
+
+    if (error || !premiumRows || premiumRows.length === 0) {
+        return { allowed: true, status: 200, isPrivate: false }
+    }
+
+    const sessionSupabase = await createClient()
+    const { data: { user } } = await sessionSupabase.auth.getUser()
+    if (!user) {
+        return { allowed: false, status: 401, isPrivate: true }
+    }
+
+    if (premiumRows.some((row) => row.talent_id === user.id)) {
+        return { allowed: true, status: 200, isPrivate: true }
+    }
+
+    const mediaIds = premiumRows.map((row) => row.id as string)
+    const [{ data: profile }, { data: unlock }] = await Promise.all([
+        apiClient.from('profiles').select('role').eq('id', user.id).maybeSingle(),
+        apiClient
+            .from('user_unlocks')
+            .select('id')
+            .eq('user_id', user.id)
+            .in('media_id', mediaIds)
+            .limit(1)
+            .maybeSingle(),
+    ])
+
+    if (profile?.role === 'admin' || unlock) {
+        return { allowed: true, status: 200, isPrivate: true }
+    }
+
+    return { allowed: false, status: 403, isPrivate: true }
 }
 
 function parseByteRange(rangeHeader: string, totalSize: number): { offset: number; length: number } | null {
@@ -54,6 +105,11 @@ export async function HEAD(
         return new NextResponse(null, { status: 400 })
     }
 
+    const access = await authorizeObjectAccess(objectKey)
+    if (!access.allowed) {
+        return new NextResponse(null, { status: access.status })
+    }
+
     const bucket = await getR2Bucket()
     if (!bucket) {
         return new NextResponse(null, { status: 503 })
@@ -69,9 +125,10 @@ export async function HEAD(
     headers.set('etag', obj.httpEtag)
     headers.set('content-length', obj.size.toString())
     headers.set('accept-ranges', 'bytes')
-    if (!headers.has('cache-control')) {
-        headers.set('cache-control', 'public, max-age=31536000, immutable')
-    }
+    headers.set(
+        'cache-control',
+        access.isPrivate ? 'private, no-store' : 'public, max-age=31536000, immutable'
+    )
 
     return new NextResponse(null, { status: 200, headers })
 }
@@ -84,6 +141,14 @@ export async function GET(
     const objectKey = resolveAllowedKey(segments)
     if (!objectKey) {
         return NextResponse.json({ error: 'Invalid object key' }, { status: 400 })
+    }
+
+    const access = await authorizeObjectAccess(objectKey)
+    if (!access.allowed) {
+        return NextResponse.json(
+            { error: access.status === 401 ? 'Unauthorized' : 'Forbidden' },
+            { status: access.status }
+        )
     }
 
     const bucket = await getR2Bucket()
@@ -121,9 +186,10 @@ export async function GET(
             `bytes ${parsedRange.offset}-${parsedRange.offset + parsedRange.length - 1}/${meta.size}`
         )
         headers.set('content-length', parsedRange.length.toString())
-        if (!headers.has('cache-control')) {
-            headers.set('cache-control', 'public, max-age=31536000, immutable')
-        }
+        headers.set(
+            'cache-control',
+            access.isPrivate ? 'private, no-store' : 'public, max-age=31536000, immutable'
+        )
 
         return new NextResponse(rangedObj.body, { status: 206, headers })
     }
@@ -138,9 +204,10 @@ export async function GET(
     headers.set('etag', obj.httpEtag)
     headers.set('content-length', obj.size.toString())
     headers.set('accept-ranges', 'bytes')
-    if (!headers.has('cache-control')) {
-        headers.set('cache-control', 'public, max-age=31536000, immutable')
-    }
+    headers.set(
+        'cache-control',
+        access.isPrivate ? 'private, no-store' : 'public, max-age=31536000, immutable'
+    )
 
     return new NextResponse(obj.body, { status: 200, headers })
 }

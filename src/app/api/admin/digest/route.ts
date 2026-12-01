@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sendEmail, emailTemplates } from '@/lib/email'
+import { verifyBearerCronSecret } from '@/lib/security'
 import { createApiClient } from '@/lib/supabase/api'
 
 interface AdminDigestRecipient {
@@ -10,12 +11,9 @@ interface AdminDigestRecipient {
 // Weekly Admin Digest - Call via cron job every week
 export async function POST(request: NextRequest) {
     try {
-        // Verify cron secret (optional security)
-        const authHeader = request.headers.get('authorization')
-        const cronSecret = process.env.CRON_SECRET
-
-        if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        const authCheck = verifyBearerCronSecret(request.headers.get('authorization'))
+        if (!authCheck.ok) {
+            return NextResponse.json({ error: authCheck.error }, { status: authCheck.status })
         }
 
         // Use API client (service role) to bypass RLS for admin operations
@@ -142,13 +140,8 @@ export async function POST(request: NextRequest) {
     } catch (error) {
         console.error('Admin digest error:', error)
         return NextResponse.json(
-            { error: 'Internal server error', details: String(error) },
+            { error: 'Internal server error' },
             { status: 500 }
         )
     }
-}
-
-// Support GET for manual testing
-export async function GET(request: NextRequest) {
-    return POST(request)
 }

@@ -9,6 +9,7 @@ import { createClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { validateGiftRequest, sanitizeGiftRequest } from '@/lib/gift-validation'
 import { notifyUser } from '@/lib/notifications'
+import { checkRateLimit } from '@/lib/security'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 
 // Use Node.js runtime for better Supabase compatibility
@@ -36,6 +37,14 @@ export async function POST(request: NextRequest) {
         const { data: { user }, error: authError } = await sessionSupabase.auth.getUser()
         if (authError || !user) {
             return errorResponse('Unauthorized. Please sign in to continue.', 401)
+        }
+
+        const rateLimit = checkRateLimit(`gift-send:${user.id}`, 20, 60_000)
+        if (!rateLimit.allowed) {
+            return NextResponse.json(
+                { success: false, error: 'Too many gift requests. Please wait a minute.' },
+                { status: 429, headers: { 'Retry-After': String(rateLimit.retryAfterSeconds) } }
+            )
         }
 
         // Parse request body

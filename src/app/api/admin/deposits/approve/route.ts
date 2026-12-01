@@ -1,13 +1,12 @@
-import { createClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import { notifyUser } from '@/lib/notifications'
+import { createApiClient } from '@/lib/supabase/api'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 
 export async function POST(request: Request) {
     try {
         const supabase = await createServerClient()
 
-        // Check Auth & Admin Role
         const { data: { user } } = await supabase.auth.getUser()
         if (!user) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -23,15 +22,67 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
         }
 
-        const body = await request.json()
-        const { requestId } = body
+        const body = (await request.json()) as { requestId?: unknown }
+        const requestId = typeof body.requestId === 'string' ? body.requestId.trim() : ''
 
         if (!requestId) {
             return NextResponse.json({ error: 'Request ID is required' }, { status: 400 })
         }
 
-        // Get the request
-        const { data: depositRequest, error: fetchError } = await supabase
+        const adminSupabase = createApiClient()
+
+        // Prefer atomic Postgres RPC
+        const { data: rpcData, error: rpcError } = await adminSupabase.rpc(
+            'approve_deposit_request',
+            {
+                p_request_id: requestId,
+                p_admin_id: user.id,
+            }
+        )
+
+        if (!rpcError && rpcData) {
+            const result = (typeof rpcData === 'string' ? JSON.parse(rpcData) : rpcData) as {
+                success?: boolean
+                status?: number
+                error?: string
+                user_id?: string
+                amount?: number
+                coins_added?: number
+            }
+
+            if (!result.success || !result.user_id || typeof result.coins_added !== 'number' || typeof result.amount !== 'number') {
+                return NextResponse.json(
+                    { error: result.error || 'Failed to approve deposit' },
+                    { status: result.status || 400 }
+                )
+            }
+
+            await notifyUser({
+                userId: result.user_id,
+                type: 'purchase_success',
+                title: 'Deposit Approved ✅',
+                message: `Your deposit of ₦${result.amount.toLocaleString()} has been approved. ${result.coins_added.toLocaleString()} coins added.`,
+                data: {
+                    request_id: requestId,
+                    amount: result.coins_added,
+                },
+                url: '/dashboard/wallet',
+            })
+
+            return NextResponse.json({ success: true, coinsAdded: result.coins_added })
+        }
+
+        if (
+            rpcError &&
+            rpcError.code !== '42883' &&
+            !rpcError.message?.includes('approve_deposit_request')
+        ) {
+            console.error('[Deposit Approve] RPC error:', rpcError)
+            return NextResponse.json({ error: 'Failed to approve deposit' }, { status: 500 })
+        }
+
+        // Hardened atomic fallback: claim pending request before crediting wallet
+        const { data: depositRequest, error: fetchError } = await adminSupabase
             .from('deposit_requests')
             .select('*')
             .eq('id', requestId)
@@ -42,58 +93,82 @@ export async function POST(request: Request) {
         }
 
         if (depositRequest.status !== 'pending') {
-            return NextResponse.json({ error: 'Request is not pending' }, { status: 400 })
+            return NextResponse.json({ error: 'Request is not pending' }, { status: 409 })
         }
 
-        // 1. Update request status to approved
-        const { error: updateError } = await supabase
+        const coinsToAdd = Math.floor(depositRequest.amount / 10)
+        if (!Number.isFinite(coinsToAdd) || coinsToAdd <= 0) {
+            return NextResponse.json({ error: 'Invalid deposit amount' }, { status: 400 })
+        }
+
+        const { data: claimed, error: claimError } = await adminSupabase
             .from('deposit_requests')
-            .update({ status: 'approved', admin_notes: 'Approved by admin', updated_at: new Date().toISOString() })
+            .update({
+                status: 'approved',
+                admin_notes: 'Approved by admin',
+                updated_at: new Date().toISOString(),
+            })
             .eq('id', requestId)
+            .eq('status', 'pending')
+            .select('id')
+            .maybeSingle()
 
-        if (updateError) {
-            return NextResponse.json({ error: 'Failed to update request status' }, { status: 500 })
+        if (claimError || !claimed) {
+            return NextResponse.json(
+                { error: claimError ? 'Failed to update request status' : 'Deposit request was already processed' },
+                { status: claimError ? 500 : 409 }
+            )
         }
 
-        // Initialize Admin Client for privileged operations (Bypassing RLS)
-        const adminSupabase = createClient(
-            process.env.NEXT_PUBLIC_SUPABASE_URL!,
-            process.env.SUPABASE_SERVICE_ROLE_KEY!,
-            {
-                auth: {
-                    autoRefreshToken: false,
-                    persistSession: false
-                }
-            }
-        )
-
-        // 2. Credit User Wallet
-        // Use admin client to bypass "Users can only update their own wallet" RLS
         const { data: wallet } = await adminSupabase
             .from('wallets')
             .select('balance')
             .eq('user_id', depositRequest.user_id)
-            .single()
+            .maybeSingle()
 
-        const coinsToAdd = Math.floor(depositRequest.amount / 10) // 1 coin = 10 Naira as per WalletClient
-        const newBalance = (wallet?.balance || 0) + coinsToAdd
+        const currentBalance = wallet?.balance || 0
+        const newBalance = currentBalance + coinsToAdd
 
-        const { error: walletError } = await adminSupabase
-            .from('wallets')
-            .upsert({
-                user_id: depositRequest.user_id,
-                balance: newBalance,
-                updated_at: new Date().toISOString()
-            })
+        if (!wallet) {
+            const { error: insertWalletError } = await adminSupabase
+                .from('wallets')
+                .insert({
+                    user_id: depositRequest.user_id,
+                    balance: newBalance,
+                    escrow_balance: 0,
+                })
 
-        if (walletError) {
-            console.error('Error crediting wallet:', walletError)
-            // Revert status update (manual rollback since no transaction)
-            await supabase.from('deposit_requests').update({ status: 'pending' }).eq('id', requestId)
-            return NextResponse.json({ error: `Failed to credit wallet: ${walletError.message}` }, { status: 500 })
+            if (insertWalletError) {
+                await adminSupabase
+                    .from('deposit_requests')
+                    .update({ status: 'pending', updated_at: new Date().toISOString() })
+                    .eq('id', requestId)
+                return NextResponse.json({ error: 'Failed to credit wallet' }, { status: 500 })
+            }
+        } else {
+            const { data: updatedWallet, error: walletError } = await adminSupabase
+                .from('wallets')
+                .update({
+                    balance: newBalance,
+                    updated_at: new Date().toISOString(),
+                })
+                .eq('user_id', depositRequest.user_id)
+                .eq('balance', currentBalance)
+                .select('user_id')
+                .maybeSingle()
+
+            if (walletError || !updatedWallet) {
+                await adminSupabase
+                    .from('deposit_requests')
+                    .update({ status: 'pending', updated_at: new Date().toISOString() })
+                    .eq('id', requestId)
+                return NextResponse.json(
+                    { error: 'Concurrent wallet update detected. Please retry.' },
+                    { status: 409 }
+                )
+            }
         }
 
-        // 3. Create Transaction Record
         const { error: transactionError } = await adminSupabase
             .from('transactions')
             .insert({
@@ -105,7 +180,7 @@ export async function POST(request: Request) {
                 created_at: new Date().toISOString(),
                 status: 'completed',
                 currency: 'NGN',
-                coins: coinsToAdd
+                coins: coinsToAdd,
             })
 
         if (transactionError) {
@@ -119,15 +194,14 @@ export async function POST(request: Request) {
             message: `Your deposit of ₦${depositRequest.amount.toLocaleString()} has been approved. ${coinsToAdd.toLocaleString()} coins added.`,
             data: {
                 request_id: requestId,
-                amount: coinsToAdd
+                amount: coinsToAdd,
             },
             url: '/dashboard/wallet',
         })
 
         return NextResponse.json({ success: true, coinsAdded: coinsToAdd })
-
     } catch (error) {
         console.error('Admin approval error:', error)
-        return NextResponse.json({ error: error instanceof Error ? error.message : 'Internal server error' }, { status: 500 })
+        return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
     }
 }

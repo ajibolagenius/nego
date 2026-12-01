@@ -135,31 +135,7 @@ export function BookingDetailClient({ booking, wallet: initialWallet, userId }: 
     const handlePayment = async () => {
         setLoading(true)
         setError('')
-
-        try {
-            const supabase = createClient()
-
-            // In real app, this would integrate with Paystack
-            // For now, we'll simulate payment by updating status
-
-            // Check wallet balance (if using coins)
-            // For demo, we'll just update the booking status
-
-            const { error: updateError } = await supabase
-                .from('bookings')
-                .update({ status: 'verification_pending' })
-                .eq('id', booking.id)
-
-            if (updateError) throw updateError
-
-            // Refresh the page
-            router.refresh()
-        } catch (err: unknown) {
-            const errorMessage = err instanceof Error ? err.message : 'Payment failed'
-            setError(errorMessage)
-        } finally {
-            setLoading(false)
-        }
+        router.push(`/dashboard/verify?booking=${booking.id}`)
     }
 
     const handleCancel = async () => {

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { notifyTargets } from '@/lib/notifications'
+import { verifyInternalNotificationSecret } from '@/lib/security'
 import { createClient } from '@/lib/supabase/server'
 import type { NotificationType, UserRole } from '@/types/database'
 
@@ -76,14 +77,8 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: 'type, title and message are required' }, { status: 400 })
         }
 
-        const internalSecret = process.env.NOTIFICATION_DISPATCH_SECRET
-        const headerSecret = request.headers.get('x-notification-secret')
-        const isInternalRequest = Boolean(
-            internalSecret &&
-            internalSecret.length > 0 &&
-            headerSecret &&
-            headerSecret.length === internalSecret.length &&
-            headerSecret === internalSecret
+        const isInternalRequest = verifyInternalNotificationSecret(
+            request.headers.get('x-notification-secret')
         )
 
         let userIds: string[] = []

@@ -827,6 +827,15 @@ export function TalentProfileClient({ talent: initialTalent, currentUser, wallet
 
             // Update local balance
             setCurrentBalance(data.newUserBalance)
+            // Populate unlocked media URL returned by the server
+            if (typeof data.mediaUrl === 'string' && data.mediaUrl.length > 0) {
+                setTalent(prev => ({
+                    ...prev,
+                    media: (prev.media || []).map(item =>
+                        item.id === mediaId ? { ...item, url: data.mediaUrl } : item
+                    ),
+                }))
+            }
             // Update unlocked media set for lightbox navigation
             setUnlockedMediaIds(prev => new Set([...prev, mediaId]))
             return true
@@ -930,67 +939,35 @@ export function TalentProfileClient({ talent: initialTalent, currentUser, wallet
         setShowErrorBanner(false)
 
         try {
-            const supabase = createClient()
-
-            // Create services snapshot
-            const servicesSnapshot = activeServices
-                .filter(s => selectedServices.includes(s.id))
-                .map(s => ({
-                    service_id: s.id,
-                    service_name: s.service_type?.name,
-                    price: s.price
-                }))
-
             const scheduledAt = new Date(`${bookingDate}T${bookingTime}`)
 
-            // Deduct coins from wallet first
-            const { error: walletError } = await supabase
-                .from('wallets')
-                .update({
-                    balance: userBalance - totalPrice,
-                    escrow_balance: (wallet?.escrow_balance || 0) + totalPrice
-                })
-                .eq('user_id', userId)
+            const createResponse = await fetch('/api/bookings/create', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    talentId: talent.id,
+                    serviceIds: selectedServices,
+                    scheduledAt: scheduledAt.toISOString(),
+                    notes: bookingNotes || null,
+                }),
+            })
 
-            if (walletError) throw walletError
-
-            // Create booking with verification_pending status (payment done via coins)
-            const { data: booking, error: bookingError } = await supabase
-                .from('bookings')
-                .insert({
-                    client_id: userId,
-                    talent_id: talent.id,
-                    total_price: totalPrice,
-                    services_snapshot: servicesSnapshot,
-                    status: 'verification_pending',
-                    scheduled_at: scheduledAt.toISOString(),
-                    notes: bookingNotes || null
-                })
-                .select()
-                .single()
-
-            if (bookingError) {
-                // Rollback wallet if booking fails
-                await supabase
-                    .from('wallets')
-                    .update({
-                        balance: userBalance,
-                        escrow_balance: wallet?.escrow_balance || 0
-                    })
-                    .eq('user_id', userId)
-                throw bookingError
+            const createData = (await createResponse.json()) as {
+                success?: boolean
+                error?: string
+                newBalance?: number
+                booking?: { id: string; total_price: number }
             }
 
-            // Create transaction record
-            await supabase
-                .from('transactions')
-                .insert({
-                    user_id: userId,
-                    amount: -totalPrice,
-                    type: 'booking',
-                    reference_id: booking.id,
-                    description: `Booking with ${talent.display_name}`
-                })
+            if (!createResponse.ok || !createData.success || !createData.booking?.id) {
+                throw new Error(createData.error || 'Failed to create booking')
+            }
+
+            if (typeof createData.newBalance === 'number') {
+                setCurrentBalance(createData.newBalance)
+            }
+
+            const booking = createData.booking
 
             // Notify the talent (in-app/push/email, gated by their notification preferences).
             //

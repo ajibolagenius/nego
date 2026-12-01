@@ -1,5 +1,6 @@
 import { Resend } from 'resend'
 import { COIN_TO_NAIRA_RATE } from '@/lib/coinPackages'
+import { escapeHtml, sanitizeHttpUrl, sanitizeRelativePath } from '@/lib/security'
 
 // Sender email - use verified domain or Resend's test domain
 const SENDER_EMAIL = process.env.SENDER_EMAIL || 'Nego <onboarding@resend.dev>'
@@ -9,8 +10,6 @@ if (process.env.RESEND_API_KEY && !process.env.SENDER_EMAIL) {
     console.warn('[Email] SENDER_EMAIL is not set — falling back to onboarding@resend.dev, which has low sending limits and hurts deliverability. Set SENDER_EMAIL to a verified domain address.')
 }
 
-// A single client is reused across calls instead of constructing a new one
-// per send, since it holds no per-request state.
 let resendClient: Resend | null = null
 function getResendClient(): Resend | null {
     if (!process.env.RESEND_API_KEY || process.env.RESEND_API_KEY === 'your_resend_api_key') {
@@ -22,7 +21,6 @@ function getResendClient(): Resend | null {
     return resendClient
 }
 
-// Shared email styles
 const styles = {
     container: `
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -95,7 +93,6 @@ const styles = {
   `,
 }
 
-// Base template wrapper
 const emailWrapper = (content: string) => `
 <!DOCTYPE html>
 <html>
@@ -132,39 +129,46 @@ const emailWrapper = (content: string) => `
 </html>
 `
 
-// Email templates
 export const emailTemplates = {
-    notification: (name: string, title: string, message: string, url?: string) => ({
-        subject: `Nego: ${title}`,
-        html: emailWrapper(`
-      <h1 style="${styles.heading}">${title}</h1>
+    notification: (name: string, title: string, message: string, url?: string) => {
+        const safeName = escapeHtml(name || 'there')
+        const safeTitle = escapeHtml(title)
+        const safeMessage = escapeHtml(message)
+        const safePath = sanitizeRelativePath(url, '/dashboard/notifications')
+        return {
+            subject: `Nego: ${title}`,
+            html: emailWrapper(`
+      <h1 style="${styles.heading}">${safeTitle}</h1>
 
       <p style="${styles.text}">
-        Hi ${name || 'there'},
+        Hi ${safeName},
       </p>
 
       <div style="${styles.card}">
         <p style="color: #ffffff; font-size: 15px; margin: 0; line-height: 1.6;">
-          ${message}
+          ${safeMessage}
         </p>
       </div>
 
       <div style="text-align: center; margin: 32px 0;">
-        <a href="${APP_URL}${url || '/dashboard/notifications'}" style="${styles.button}">
+        <a href="${APP_URL}${escapeHtml(safePath)}" style="${styles.button}">
           View Notification →
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Welcome email for new users
-    welcome: (name: string, role: string) => ({
-        subject: 'Welcome to Nego! 🎉',
-        html: emailWrapper(`
-      <h1 style="${styles.heading}">Welcome, ${name}!</h1>
+    welcome: (name: string, role: string) => {
+        const safeName = escapeHtml(name)
+        const safeRole = escapeHtml(role)
+        return {
+            subject: 'Welcome to Nego! 🎉',
+            html: emailWrapper(`
+      <h1 style="${styles.heading}">Welcome, ${safeName}!</h1>
 
       <p style="${styles.text}">
-        Thank you for joining Nego as a <span style="${styles.highlight}">${role}</span>.
+        Thank you for joining Nego as a <span style="${styles.highlight}">${safeRole}</span>.
       </p>
 
       <div style="${styles.card}">
@@ -188,16 +192,20 @@ export const emailTemplates = {
         If you have any questions, our support team is here to help.
       </p>
     `),
-    }),
+        }
+    },
 
-    // New booking notification for talent
-    newBooking: (talentName: string, clientName: string, bookingAmount: number, bookingId: string) => ({
-        subject: '🔔 New Booking Request!',
-        html: emailWrapper(`
+    newBooking: (talentName: string, clientName: string, bookingAmount: number, bookingId: string) => {
+        const safeTalentName = escapeHtml(talentName)
+        const safeClientName = escapeHtml(clientName)
+        const safeBookingPath = sanitizeRelativePath(`/dashboard/bookings/${encodeURIComponent(bookingId)}`, '/dashboard/bookings')
+        return {
+            subject: '🔔 New Booking Request!',
+            html: emailWrapper(`
       <h1 style="${styles.heading}">New Booking Request!</h1>
 
       <p style="${styles.text}">
-        Hi ${talentName}, you have a new booking request from <span style="${styles.highlight}">${clientName}</span>.
+        Hi ${safeTalentName}, you have a new booking request from <span style="${styles.highlight}">${safeClientName}</span>.
       </p>
 
       <div style="${styles.card}">
@@ -205,10 +213,10 @@ export const emailTemplates = {
           BOOKING AMOUNT
         </p>
         <p style="${styles.amount}">
-          ${bookingAmount.toLocaleString()} coins
+          ${Number(bookingAmount).toLocaleString()} coins
         </p>
         <p style="color: rgba(255,255,255,0.5); font-size: 13px; margin: 0;">
-          ≈ ₦${(bookingAmount * COIN_TO_NAIRA_RATE).toLocaleString()}
+          ≈ ₦${(Number(bookingAmount) * COIN_TO_NAIRA_RATE).toLocaleString()}
         </p>
       </div>
 
@@ -217,37 +225,46 @@ export const emailTemplates = {
       </p>
 
       <div style="text-align: center; margin: 32px 0;">
-        <a href="${APP_URL}/dashboard/bookings/${bookingId}" style="${styles.button}">
+        <a href="${APP_URL}${escapeHtml(safeBookingPath)}" style="${styles.button}">
           View Booking →
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Booking status update for client
     bookingUpdate: (clientName: string, talentName: string, status: string, bookingId: string) => {
         const statusConfig: Record<string, { color: string; emoji: string; message: string; cta: string }> = {
             confirmed: {
                 color: '#22c55e',
                 emoji: '✅',
                 message: 'Great news! Your booking has been accepted.',
-                cta: 'View Booking Details'
+                cta: 'View Booking Details',
             },
             cancelled: {
                 color: '#ef4444',
                 emoji: '❌',
                 message: 'Unfortunately, your booking has been declined.',
-                cta: 'Browse Other Talent'
+                cta: 'Browse Other Talent',
             },
             completed: {
                 color: '#3b82f6',
                 emoji: '🎉',
                 message: 'Your booking has been completed. We hope you had a great experience!',
-                cta: 'Leave a Review'
+                cta: 'Leave a Review',
             },
         }
 
-        const config = statusConfig[status] || { color: '#999', emoji: '📋', message: 'Your booking status has been updated.', cta: 'View Booking' }
+        const config = statusConfig[status] || {
+            color: '#999',
+            emoji: '📋',
+            message: 'Your booking status has been updated.',
+            cta: 'View Booking',
+        }
+        const statusLabel = escapeHtml(status.charAt(0).toUpperCase() + status.slice(1))
+        const safeClientName = escapeHtml(clientName)
+        const safeTalentName = escapeHtml(talentName)
+        const safeBookingPath = sanitizeRelativePath(`/dashboard/bookings/${encodeURIComponent(bookingId)}`, '/dashboard/bookings')
 
         return {
             subject: `${config.emoji} Booking ${status.charAt(0).toUpperCase() + status.slice(1)} - ${talentName}`,
@@ -257,11 +274,11 @@ export const emailTemplates = {
         </div>
 
         <h1 style="${styles.heading}; text-align: center; color: ${config.color};">
-          Booking ${status.charAt(0).toUpperCase() + status.slice(1)}
+          Booking ${statusLabel}
         </h1>
 
         <p style="${styles.text}; text-align: center;">
-          Hi ${clientName}, ${config.message}
+          Hi ${safeClientName}, ${config.message}
         </p>
 
         <div style="${styles.card}; text-align: center;">
@@ -269,12 +286,12 @@ export const emailTemplates = {
             TALENT
           </p>
           <p style="color: #ffffff; font-size: 18px; font-weight: 600; margin: 0;">
-            ${talentName}
+            ${safeTalentName}
           </p>
         </div>
 
         <div style="text-align: center; margin: 32px 0;">
-          <a href="${APP_URL}/dashboard/bookings/${bookingId}" style="${styles.button}">
+          <a href="${APP_URL}${escapeHtml(safeBookingPath)}" style="${styles.button}">
             ${config.cta} →
           </a>
         </div>
@@ -282,10 +299,12 @@ export const emailTemplates = {
         }
     },
 
-    // Withdrawal approved notification
-    withdrawalApproved: (talentName: string, amount: number) => ({
-        subject: '💰 Withdrawal Approved!',
-        html: emailWrapper(`
+    withdrawalApproved: (talentName: string, amount: number) => {
+        const safeTalentName = escapeHtml(talentName)
+        const numericAmount = Number(amount)
+        return {
+            subject: '💰 Withdrawal Approved!',
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">💰</span>
       </div>
@@ -295,7 +314,7 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${talentName}, your withdrawal request has been approved.
+        Hi ${safeTalentName}, your withdrawal request has been approved.
       </p>
 
       <div style="${styles.card}; text-align: center;">
@@ -303,10 +322,10 @@ export const emailTemplates = {
           AMOUNT
         </p>
         <p style="${styles.amount}">
-          ${amount.toLocaleString()} coins
+          ${numericAmount.toLocaleString()} coins
         </p>
         <p style="color: rgba(255,255,255,0.5); font-size: 13px; margin: 0;">
-          ≈ ₦${(amount * COIN_TO_NAIRA_RATE).toLocaleString()}
+          ≈ ₦${(numericAmount * COIN_TO_NAIRA_RATE).toLocaleString()}
         </p>
         <p style="color: rgba(255,255,255,0.4); font-size: 11px; margin: 4px 0 0 0;">
           Processing within 24-48 hours
@@ -323,12 +342,16 @@ export const emailTemplates = {
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Withdrawal rejected notification
-    withdrawalRejected: (talentName: string, amount: number, reason?: string) => ({
-        subject: '⚠️ Withdrawal Request Update',
-        html: emailWrapper(`
+    withdrawalRejected: (talentName: string, amount: number, reason?: string) => {
+        const safeTalentName = escapeHtml(talentName)
+        const numericAmount = Number(amount)
+        const safeReason = reason ? escapeHtml(reason) : ''
+        return {
+            subject: '⚠️ Withdrawal Request Update',
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">⚠️</span>
       </div>
@@ -338,16 +361,16 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${talentName}, unfortunately your withdrawal request for <span style="${styles.highlight}">${amount.toLocaleString()} coins (₦${(amount * COIN_TO_NAIRA_RATE).toLocaleString()})</span> could not be processed.
+        Hi ${safeTalentName}, unfortunately your withdrawal request for <span style="${styles.highlight}">${numericAmount.toLocaleString()} coins (₦${(numericAmount * COIN_TO_NAIRA_RATE).toLocaleString()})</span> could not be processed.
       </p>
 
-      ${reason ? `
+      ${safeReason ? `
         <div style="${styles.card}">
           <p style="color: rgba(255,255,255,0.5); font-size: 13px; margin: 0 0 8px 0;">
             REASON
           </p>
           <p style="color: #ffffff; font-size: 15px; margin: 0;">
-            ${reason}
+            ${safeReason}
           </p>
         </div>
       ` : ''}
@@ -362,15 +385,19 @@ export const emailTemplates = {
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Review received notification for talent
     reviewReceived: (talentName: string, clientName: string, rating: number, comment: string) => {
-        const stars = '★'.repeat(rating) + '☆'.repeat(5 - rating)
-        const ratingColor = rating >= 4 ? '#22c55e' : rating >= 3 ? '#f59e0b' : '#ef4444'
+        const clampedRating = Math.max(0, Math.min(5, Math.round(Number(rating) || 0)))
+        const stars = '★'.repeat(clampedRating) + '☆'.repeat(5 - clampedRating)
+        const ratingColor = clampedRating >= 4 ? '#22c55e' : clampedRating >= 3 ? '#f59e0b' : '#ef4444'
+        const safeTalentName = escapeHtml(talentName)
+        const safeClientName = escapeHtml(clientName)
+        const safeComment = escapeHtml(comment)
 
         return {
-            subject: `⭐ New ${rating}-Star Review on Nego!`,
+            subject: `⭐ New ${clampedRating}-Star Review on Nego!`,
             html: emailWrapper(`
         <div style="text-align: center; margin-bottom: 24px;">
           <span style="font-size: 48px;">⭐</span>
@@ -381,7 +408,7 @@ export const emailTemplates = {
         </h1>
 
         <p style="${styles.text}; text-align: center;">
-          Hi ${talentName}, <span style="${styles.highlight}">${clientName}</span> just left you a review.
+          Hi ${safeTalentName}, <span style="${styles.highlight}">${safeClientName}</span> just left you a review.
         </p>
 
         <div style="${styles.card}; text-align: center;">
@@ -389,7 +416,7 @@ export const emailTemplates = {
             ${stars}
           </p>
           <p style="font-size: 32px; font-weight: 700; color: ${ratingColor}; margin: 0;">
-            ${rating}/5
+            ${clampedRating}/5
           </p>
         </div>
 
@@ -399,7 +426,7 @@ export const emailTemplates = {
               THEIR FEEDBACK
             </p>
             <p style="color: #ffffff; font-size: 15px; margin: 0; font-style: italic; line-height: 1.6;">
-              "${comment}"
+              "${safeComment}"
             </p>
           </div>
         ` : ''}
@@ -417,7 +444,6 @@ export const emailTemplates = {
         }
     },
 
-    // Weekly admin digest
     adminDigest: (data: {
         totalUsers: number
         newUsersThisWeek: number
@@ -438,17 +464,16 @@ export const emailTemplates = {
         Here's what happened on Nego this week.
       </p>
 
-      <!-- Users & Bookings -->
       <div style="display: flex; gap: 16px; margin: 24px 0;">
         <div style="${styles.card}; flex: 1; text-align: center;">
           <p style="color: rgba(255,255,255,0.5); font-size: 12px; margin: 0 0 8px 0;">
             NEW USERS
           </p>
           <p style="font-size: 28px; font-weight: 700; color: #3b82f6; margin: 0;">
-            +${data.newUsersThisWeek}
+            +${Number(data.newUsersThisWeek)}
           </p>
           <p style="color: rgba(255,255,255,0.4); font-size: 12px; margin: 4px 0 0 0;">
-            Total: ${data.totalUsers}
+            Total: ${Number(data.totalUsers)}
           </p>
         </div>
         <div style="${styles.card}; flex: 1; text-align: center;">
@@ -456,28 +481,26 @@ export const emailTemplates = {
             NEW BOOKINGS
           </p>
           <p style="font-size: 28px; font-weight: 700; color: #a855f7; margin: 0;">
-            +${data.newBookingsThisWeek}
+            +${Number(data.newBookingsThisWeek)}
           </p>
           <p style="color: rgba(255,255,255,0.4); font-size: 12px; margin: 4px 0 0 0;">
-            Total: ${data.totalBookings}
+            Total: ${Number(data.totalBookings)}
           </p>
         </div>
       </div>
 
-      <!-- Revenue -->
       <div style="${styles.card}; text-align: center;">
         <p style="color: rgba(255,255,255,0.5); font-size: 12px; margin: 0 0 8px 0;">
           WEEKLY REVENUE
         </p>
         <p style="${styles.amount}">
-          ₦${data.revenueThisWeek.toLocaleString()}
+          ₦${Number(data.revenueThisWeek).toLocaleString()}
         </p>
         <p style="color: rgba(255,255,255,0.4); font-size: 12px; margin: 0;">
-          All-time: ₦${data.totalRevenue.toLocaleString()}
+          All-time: ₦${Number(data.totalRevenue).toLocaleString()}
         </p>
       </div>
 
-      <!-- Action Items -->
       ${(data.pendingVerifications > 0 || data.pendingWithdrawals > 0) ? `
         <div style="${styles.card}; background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.2);">
           <p style="color: #ef4444; font-size: 13px; font-weight: 600; margin: 0 0 12px 0;">
@@ -485,12 +508,12 @@ export const emailTemplates = {
           </p>
           ${data.pendingVerifications > 0 ? `
             <p style="color: rgba(255,255,255,0.7); font-size: 14px; margin: 0 0 8px 0;">
-              • ${data.pendingVerifications} verification${data.pendingVerifications > 1 ? 's' : ''} pending review
+              • ${Number(data.pendingVerifications)} verification${data.pendingVerifications > 1 ? 's' : ''} pending review
             </p>
           ` : ''}
           ${data.pendingWithdrawals > 0 ? `
             <p style="color: rgba(255,255,255,0.7); font-size: 14px; margin: 0;">
-              • ${data.pendingWithdrawals} withdrawal${data.pendingWithdrawals > 1 ? 's' : ''} pending approval
+              • ${Number(data.pendingWithdrawals)} withdrawal${data.pendingWithdrawals > 1 ? 's' : ''} pending approval
             </p>
           ` : ''}
         </div>
@@ -504,10 +527,12 @@ export const emailTemplates = {
     `),
     }),
 
-    // Email verification for clients
-    verifyEmail: (clientName: string, verificationUrl: string) => ({
-        subject: 'Verify Your Email - Nego',
-        html: emailWrapper(`
+    verifyEmail: (clientName: string, verificationUrl: string) => {
+        const safeName = escapeHtml(clientName)
+        const safeVerificationUrl = escapeHtml(sanitizeHttpUrl(verificationUrl) ?? APP_URL)
+        return {
+            subject: 'Verify Your Email - Nego',
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">✉️</span>
       </div>
@@ -517,7 +542,7 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${clientName}, thank you for joining Nego! Please verify your email address to complete your registration and unlock all features.
+        Hi ${safeName}, thank you for joining Nego! Please verify your email address to complete your registration and unlock all features.
       </p>
 
       <div style="${styles.card}; text-align: center;">
@@ -533,26 +558,28 @@ export const emailTemplates = {
       </div>
 
       <div style="text-align: center; margin: 32px 0;">
-        <a href="${verificationUrl}" style="${styles.button}">
+        <a href="${safeVerificationUrl}" style="${styles.button}">
           Verify Email Address →
         </a>
       </div>
 
       <p style="${styles.text}; text-align: center; font-size: 13px; color: rgba(255,255,255,0.5);">
         If the button doesn't work, copy and paste this link into your browser:<br>
-        <span style="color: #df2531; word-break: break-all;">${verificationUrl}</span>
+        <span style="color: #df2531; word-break: break-all;">${safeVerificationUrl}</span>
       </p>
 
       <p style="${styles.text}; text-align: center; font-size: 13px; color: rgba(255,255,255,0.4);">
         This link will expire in 24 hours. If you didn't create an account, please ignore this email.
       </p>
     `),
-    }),
+        }
+    },
 
-    // Email verified confirmation
-    emailVerified: (clientName: string) => ({
-        subject: '✅ Email Verified - Welcome to Nego!',
-        html: emailWrapper(`
+    emailVerified: (clientName: string) => {
+        const safeName = escapeHtml(clientName)
+        return {
+            subject: '✅ Email Verified - Welcome to Nego!',
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">✅</span>
       </div>
@@ -562,7 +589,7 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${clientName}, your email has been verified. Your account is now fully activated!
+        Hi ${safeName}, your email has been verified. Your account is now fully activated!
       </p>
 
       <div style="${styles.card}; text-align: center;">
@@ -583,9 +610,9 @@ export const emailTemplates = {
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Booking status change (accept/decline/complete/cancel/expire)
     bookingStatus: (name: string, type: string, message: string, bookingId?: string) => {
         const config: Record<string, { color: string; emoji: string; heading: string; cta: string }> = {
             booking_accepted: { color: '#22c55e', emoji: '✅', heading: 'Booking Confirmed', cta: 'View Booking' },
@@ -595,6 +622,11 @@ export const emailTemplates = {
             booking_expired: { color: '#6b7280', emoji: '⏰', heading: 'Booking Expired', cta: 'View Bookings' },
         }
         const c = config[type] || { color: '#999', emoji: '📋', heading: 'Booking Update', cta: 'View Booking' }
+        const safeName = escapeHtml(name)
+        const safeMessage = escapeHtml(message)
+        const safePath = bookingId
+            ? sanitizeRelativePath(`/dashboard/bookings/${encodeURIComponent(bookingId)}`, '/dashboard/bookings')
+            : '/dashboard/bookings'
 
         return {
             subject: `${c.emoji} ${c.heading} - Nego`,
@@ -608,11 +640,11 @@ export const emailTemplates = {
         </h1>
 
         <p style="${styles.text}; text-align: center;">
-          Hi ${name}, ${message}
+          Hi ${safeName}, ${safeMessage}
         </p>
 
         <div style="text-align: center; margin: 32px 0;">
-          <a href="${APP_URL}${bookingId ? `/dashboard/bookings/${bookingId}` : '/dashboard/bookings'}" style="${styles.button}">
+          <a href="${APP_URL}${escapeHtml(safePath)}" style="${styles.button}">
             ${c.cta} →
           </a>
         </div>
@@ -620,7 +652,6 @@ export const emailTemplates = {
         }
     },
 
-    // Financial update (purchase success/failure, withdrawal approved/rejected)
     financial: (name: string, type: string, message: string, data?: Record<string, unknown>) => {
         const config: Record<string, { color: string; emoji: string; heading: string; url: string; cta: string }> = {
             purchase_success: { color: '#22c55e', emoji: '💳', heading: 'Deposit Approved', url: '/dashboard', cta: 'View Wallet' },
@@ -631,6 +662,8 @@ export const emailTemplates = {
         const c = config[type] || { color: '#999', emoji: '💰', heading: 'Payment Update', url: '/dashboard', cta: 'View Wallet' }
 
         const amount = data?.amount ? Number(data.amount).toLocaleString() : null
+        const safeName = escapeHtml(name)
+        const safeMessage = escapeHtml(message)
 
         return {
             subject: `${c.emoji} ${c.heading} - Nego`,
@@ -644,7 +677,7 @@ export const emailTemplates = {
         </h1>
 
         <p style="${styles.text}; text-align: center;">
-          Hi ${name}, ${message}
+          Hi ${safeName}, ${safeMessage}
         </p>
 
         ${amount ? `
@@ -653,7 +686,7 @@ export const emailTemplates = {
               AMOUNT
             </p>
             <p style="${styles.amount}">
-              ${amount} coins
+              ${escapeHtml(amount)} coins
             </p>
           </div>
         ` : ''}
@@ -667,10 +700,14 @@ export const emailTemplates = {
         }
     },
 
-    // New message notification
-    messageReceived: (name: string, senderName: string, messageContent: string, conversationId?: string) => ({
-        subject: `💬 New message from ${senderName} - Nego`,
-        html: emailWrapper(`
+    messageReceived: (name: string, senderName: string, messageContent: string, conversationId?: string) => {
+        const safeName = escapeHtml(name)
+        const safeSenderName = escapeHtml(senderName)
+        const safeMessageContent = escapeHtml(messageContent)
+        const safeConvQuery = conversationId ? `?conversation=${encodeURIComponent(conversationId)}` : ''
+        return {
+            subject: `💬 New message from ${senderName} - Nego`,
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">💬</span>
       </div>
@@ -680,7 +717,7 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${name}, <span style="${styles.highlight}">${senderName}</span> sent you a message.
+        Hi ${safeName}, <span style="${styles.highlight}">${safeSenderName}</span> sent you a message.
       </p>
 
       <div style="${styles.card}">
@@ -688,22 +725,27 @@ export const emailTemplates = {
           MESSAGE
         </p>
         <p style="color: #ffffff; font-size: 15px; margin: 0; line-height: 1.6; font-style: italic;">
-          "${messageContent}"
+          "${safeMessageContent}"
         </p>
       </div>
 
       <div style="text-align: center; margin: 32px 0;">
-        <a href="${APP_URL}/dashboard/messages${conversationId ? `?conversation=${conversationId}` : ''}" style="${styles.button}">
+        <a href="${APP_URL}/dashboard/messages${escapeHtml(safeConvQuery)}" style="${styles.button}">
           Reply →
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Dispute filed notification
-    disputeFiled: (name: string, title: string, message: string, url?: string) => ({
-        subject: '⚖️ New Dispute Filed - Nego',
-        html: emailWrapper(`
+    disputeFiled: (name: string, title: string, message: string, url?: string) => {
+        const safeName = escapeHtml(name)
+        const safeTitle = escapeHtml(title)
+        const safeMessage = escapeHtml(message)
+        const safePath = sanitizeRelativePath(url, '/dashboard/disputes')
+        return {
+            subject: '⚖️ New Dispute Filed - Nego',
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">⚖️</span>
       </div>
@@ -713,7 +755,7 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${name}, a dispute has been filed that involves you.
+        Hi ${safeName}, a dispute has been filed that involves you.
       </p>
 
       <div style="${styles.card}">
@@ -721,10 +763,10 @@ export const emailTemplates = {
           DISPUTE TITLE
         </p>
         <p style="color: #ffffff; font-size: 16px; font-weight: 600; margin: 0 0 12px 0;">
-          ${title}
+          ${safeTitle}
         </p>
         <p style="color: rgba(255,255,255,0.7); font-size: 14px; margin: 0; line-height: 1.6;">
-          ${message}
+          ${safeMessage}
         </p>
       </div>
 
@@ -733,16 +775,18 @@ export const emailTemplates = {
       </p>
 
       <div style="text-align: center; margin: 32px 0;">
-        <a href="${APP_URL}${url || '/dashboard/disputes'}" style="${styles.button}">
+        <a href="${APP_URL}${escapeHtml(safePath)}" style="${styles.button}">
           View Dispute →
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Gift sent/received notification
     gift: (name: string, type: string, message: string) => {
         const isSent = type === 'gift_sent'
+        const safeName = escapeHtml(name)
+        const safeMessage = escapeHtml(message)
         return {
             subject: isSent ? '🎁 Gift Sent - Nego' : '🎁 You Received a Gift! - Nego',
             html: emailWrapper(`
@@ -755,7 +799,7 @@ export const emailTemplates = {
         </h1>
 
         <p style="${styles.text}; text-align: center;">
-          Hi ${name}, ${message}
+          Hi ${safeName}, ${safeMessage}
         </p>
 
         <div style="text-align: center; margin: 32px 0;">
@@ -767,10 +811,12 @@ export const emailTemplates = {
         }
     },
 
-    // Media unlocked notification
-    mediaUnlocked: (name: string, message: string) => ({
-        subject: '🔓 Content Unlocked - Nego',
-        html: emailWrapper(`
+    mediaUnlocked: (name: string, message: string) => {
+        const safeName = escapeHtml(name)
+        const safeMessage = escapeHtml(message)
+        return {
+            subject: '🔓 Content Unlocked - Nego',
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">🔓</span>
       </div>
@@ -780,7 +826,7 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${name}, ${message}
+        Hi ${safeName}, ${safeMessage}
       </p>
 
       <div style="text-align: center; margin: 32px 0;">
@@ -789,12 +835,18 @@ export const emailTemplates = {
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Verification approved notification
-    verificationApproved: (name: string, message: string, bookingId?: string) => ({
-        subject: '✅ Verification Approved - Nego',
-        html: emailWrapper(`
+    verificationApproved: (name: string, message: string, bookingId?: string) => {
+        const safeName = escapeHtml(name)
+        const safeMessage = escapeHtml(message)
+        const safePath = bookingId
+            ? sanitizeRelativePath(`/dashboard/bookings/${encodeURIComponent(bookingId)}`, '/dashboard')
+            : '/dashboard'
+        return {
+            subject: '✅ Verification Approved - Nego',
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">✅</span>
       </div>
@@ -804,21 +856,23 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${name}, ${message}
+        Hi ${safeName}, ${safeMessage}
       </p>
 
       <div style="text-align: center; margin: 32px 0;">
-        <a href="${APP_URL}${bookingId ? `/dashboard/bookings/${bookingId}` : '/dashboard'}" style="${styles.button}">
+        <a href="${APP_URL}${escapeHtml(safePath)}" style="${styles.button}">
           Continue →
         </a>
       </div>
     `),
-    }),
+        }
+    },
 
-    // Talent verified/unverified notification
-    talentVerification: (name: string, verified: boolean) => ({
-        subject: verified ? '✅ You\'re Verified on Nego!' : '⚠️ Verification Status Update - Nego',
-        html: emailWrapper(`
+    talentVerification: (name: string, verified: boolean) => {
+        const safeName = escapeHtml(name)
+        return {
+            subject: verified ? '✅ You\'re Verified on Nego!' : '⚠️ Verification Status Update - Nego',
+            html: emailWrapper(`
       <div style="text-align: center; margin-bottom: 24px;">
         <span style="font-size: 48px;">${verified ? '✅' : '⚠️'}</span>
       </div>
@@ -828,7 +882,7 @@ export const emailTemplates = {
       </h1>
 
       <p style="${styles.text}; text-align: center;">
-        Hi ${name}, ${verified
+        Hi ${safeName}, ${verified
                 ? 'Congratulations! Your profile has been verified by the Nego team. Clients can now see your verified badge, boosting your visibility and trust.'
                 : 'Your verified status has been updated. Please contact support if you believe this was a mistake.'}
       </p>
@@ -852,17 +906,16 @@ export const emailTemplates = {
         </a>
       </div>
     `),
-    }),
+        }
+    },
 }
 
-// Notification types that should NOT trigger emails (push-only)
 const EMAIL_SKIPPED_TYPES = new Set([
     'media_deleted',
     'low_balance',
     'general',
 ])
 
-// Select the appropriate email template for a notification type
 export function getTemplateForNotification(
     name: string,
     payload: {
@@ -946,7 +999,6 @@ export function getTemplateForNotification(
     }
 }
 
-// Send email function
 export async function sendEmail(to: string, template: { subject: string; html: string }) {
     const resend = getResendClient()
     if (!resend) {
@@ -975,10 +1027,6 @@ export async function sendEmail(to: string, template: { subject: string; html: s
     }
 }
 
-// Send the same template to many recipients in one Resend API call instead
-// of one request per recipient — used for role-wide broadcasts (e.g. an
-// admin digest or a notifyRole fan-out) where each recipient's rendered
-// template can still differ.
 export async function sendBatchEmails(
     messages: Array<{ to: string; template: { subject: string; html: string } }>
 ): Promise<{ success: boolean; sent: number; failed: number; error?: unknown }> {

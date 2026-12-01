@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { sendEmail, emailTemplates } from '@/lib/email'
+import { verifyInternalNotificationSecret } from '@/lib/security'
 import { createClient } from '@/lib/supabase/server'
 
 export async function POST(request: Request) {
@@ -8,14 +9,8 @@ export async function POST(request: Request) {
         // address, so it's restricted to admins/internal callers only — it
         // must never be reachable by an ordinary authenticated user, or any
         // logged-in account could relay email to any inbox.
-        const internalSecret = process.env.NOTIFICATION_DISPATCH_SECRET
-        const headerSecret = request.headers.get('x-notification-secret')
-        const isInternalRequest = Boolean(
-            internalSecret &&
-            internalSecret.length > 0 &&
-            headerSecret &&
-            headerSecret.length === internalSecret.length &&
-            headerSecret === internalSecret
+        const isInternalRequest = verifyInternalNotificationSecret(
+            request.headers.get('x-notification-secret')
         )
 
         const supabase = await createClient()

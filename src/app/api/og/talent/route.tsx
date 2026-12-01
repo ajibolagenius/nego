@@ -1,5 +1,6 @@
 import { ImageResponse } from 'next/og'
 import { NextRequest } from 'next/server'
+import { isAllowedMediaHost } from '@/lib/security'
 import { createApiClient } from '@/lib/supabase/api'
 
 export const runtime = 'edge'
@@ -50,15 +51,17 @@ export async function GET(request: NextRequest) {
         const textColor = '#ffffff'
         const textSecondary = '#a0a0a0'
 
-        // Fetch avatar image if available and convert to data URI
+        // Fetch avatar image if available from an allowlisted media host and convert to data URI
         // Note: For OG images, we need to embed the image as base64 data URI
         let avatarDataUri: string | null = null
-        if (avatarUrl) {
+        if (avatarUrl && isAllowedMediaHost(avatarUrl)) {
             try {
                 const avatarResponse = await fetch(avatarUrl, {
                     headers: {
                         'User-Agent': 'Mozilla/5.0',
                     },
+                    redirect: 'manual',
+                    signal: AbortSignal.timeout(3000),
                 })
 
                 if (avatarResponse.ok) {

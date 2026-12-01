@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { notifyUser } from '@/lib/notifications'
+import { checkRateLimit } from '@/lib/security'
 import { createApiClient } from '@/lib/supabase/api'
 import { createClient } from '@/lib/supabase/server'
 
@@ -18,9 +19,18 @@ export async function POST(request: NextRequest) {
             )
         }
 
+        const userId = user.id
+
+        const rateLimit = checkRateLimit(`media-unlock:${userId}`, 30, 60_000)
+        if (!rateLimit.allowed) {
+            return NextResponse.json(
+                { success: false, error: 'Too many requests. Please try again shortly.' },
+                { status: 429, headers: { 'Retry-After': String(rateLimit.retryAfterSeconds) } }
+            )
+        }
+
         const body = await request.json()
         const { mediaId } = body
-        const userId = user.id
 
         // Validate input
         if (!mediaId) {
@@ -45,7 +55,7 @@ export async function POST(request: NextRequest) {
         // any amount (e.g. 1 coin) or redirect the payment to a wallet they control.
         const { data: media, error: mediaError } = await apiClient
             .from('media')
-            .select('id, talent_id, unlock_price, is_premium')
+            .select('id, talent_id, url, unlock_price, is_premium')
             .eq('id', mediaId)
             .maybeSingle()
 
@@ -150,7 +160,8 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({
                 success: true,
                 message: rpcData.message || 'Content unlocked successfully',
-                newUserBalance: rpcData.new_balance
+                newUserBalance: rpcData.new_balance,
+                mediaUrl: media.url,
             })
         }
 
@@ -312,7 +323,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({
             success: true,
             message: 'Content unlocked successfully',
-            newUserBalance: newBalance
+            newUserBalance: newBalance,
+            mediaUrl: media.url,
         })
 
     } catch (error) {

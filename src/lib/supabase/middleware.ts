@@ -1,7 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
-const PROTECTED_PATHS = ['/dashboard', '/portal', '/wallet', '/bookings', '/admin']
+const PROTECTED_PATHS = ['/dashboard', '/portal', '/wallet', '/bookings', '/admin', '/hidden']
 const AUTH_PATHS = ['/login', '/register']
 
 export function isProtectedPath(pathname: string) {

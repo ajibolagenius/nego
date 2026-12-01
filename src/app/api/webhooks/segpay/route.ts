@@ -1,5 +1,6 @@
 import crypto from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
+import { timingSafeEqualString } from '@/lib/security'
 import { processSuccessfulTransaction } from '@/services/paymentResponse'
 
 const SEGPAY_SECRET = process.env.SEGPAY_WEBHOOK_SECRET
@@ -13,7 +14,7 @@ function verifySegpaySignature(body: string, signature: string | null): boolean 
         return false
     }
     const hash = crypto.createHmac('sha256', SEGPAY_SECRET).update(body).digest('hex')
-    return crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(signature))
+    return timingSafeEqualString(hash, signature)
 }
 
 export async function POST(request: NextRequest) {

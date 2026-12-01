@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { checkRateLimit } from '@/lib/security'
 import { createClient } from '@/lib/supabase/server'
 
 export async function POST(request: Request) {
@@ -18,6 +19,18 @@ export async function POST(request: Request) {
 
         if (authError || !user) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+
+        const rateLimit = checkRateLimit(`verify-email:${user.id}`, 3, 5 * 60_000)
+        if (!rateLimit.allowed) {
+            return NextResponse.json(
+                {
+                    error: `Please wait ${rateLimit.retryAfterSeconds} seconds before requesting another verification email.`,
+                    rateLimited: true,
+                    retryAfter: rateLimit.retryAfterSeconds,
+                },
+                { status: 429, headers: { 'Retry-After': String(rateLimit.retryAfterSeconds) } }
+            )
         }
 
         // Get user profile to check role and verification status
@@ -149,14 +162,9 @@ export async function POST(request: Request) {
                 }, { status: 429 })
             }
 
-            // Return detailed error for debugging
+            // Return generic error without leaking internal SMTP hints
             return NextResponse.json({
-                error: resendError.message || 'Failed to send verification email.',
-                details: {
-                    code: resendError.status,
-                    message: resendError.message,
-                    hint: 'Check Supabase Dashboard → Authentication → Settings → SMTP Settings. Ensure Brevo SMTP is configured correctly.'
-                }
+                error: 'Failed to send verification email. Please try again later.',
             }, { status: 500 })
         }
 
@@ -176,7 +184,6 @@ export async function POST(request: Request) {
         console.error('[Send Verification Email] Unexpected error:', error)
         return NextResponse.json({
             error: 'An unexpected error occurred',
-            details: error instanceof Error ? error.message : 'Unknown error'
         }, { status: 500 })
     }
 }

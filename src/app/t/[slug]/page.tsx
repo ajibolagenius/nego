@@ -242,6 +242,32 @@ export default async function TalentProfileBySlugPage({ params }: { params: Prom
         })() : Promise.resolve(null),
     ])
 
+    // Strip raw URLs from locked premium media so they are never leaked in the RSC payload
+    let sanitizedMedia = media || []
+    if (sanitizedMedia.some((item) => item.is_premium)) {
+        const isPrivilegedViewer = user?.id === talent.id || currentUserProfile?.role === 'admin'
+        if (!isPrivilegedViewer) {
+            const premiumIds = sanitizedMedia.filter((item) => item.is_premium).map((item) => item.id)
+            const unlockedIds = new Set<string>()
+            if (user && premiumIds.length > 0) {
+                const supabase = await createClient()
+                const { data: unlocks } = await supabase
+                    .from('user_unlocks')
+                    .select('media_id')
+                    .eq('user_id', user.id)
+                    .in('media_id', premiumIds)
+                for (const row of unlocks || []) {
+                    unlockedIds.add(row.media_id as string)
+                }
+            }
+            sanitizedMedia = sanitizedMedia.map((item) =>
+                item.is_premium && !unlockedIds.has(item.id)
+                    ? { ...item, url: '' }
+                    : item
+            )
+        }
+    }
+
     let averageRating = 0
     let reviewCount = 0
     if (allReviews && allReviews.length > 0) {
@@ -257,7 +283,7 @@ export default async function TalentProfileBySlugPage({ params }: { params: Prom
 
     const talentWithMedia = {
         ...talent,
-        media: media || [],
+        media: sanitizedMedia,
         talent_menus: mappedMenus
     }
 

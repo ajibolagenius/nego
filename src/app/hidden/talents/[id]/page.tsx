@@ -1,12 +1,18 @@
-import { createClient } from '@/lib/supabase/server'
-import { notFound } from 'next/navigation'
-import Link from 'next/link'
 import { ChevronLeft, LockOpen, MapPin } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import Link from 'next/link'
+import { notFound, redirect } from 'next/navigation'
 import { MediaLightbox } from '@/components/hidden/MediaLightbox'
+import { Button } from '@/components/ui/button'
+import { validateAdmin } from '@/lib/admin/validation'
+import { createClient } from '@/lib/supabase/server'
 
 export default async function HiddenTalentMediaPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = await params
+  const { isValid } = await validateAdmin()
+  if (!isValid) {
+    redirect('/login?redirect=' + encodeURIComponent(`/hidden/talents/${resolvedParams.id}`))
+  }
+
   const supabase = await createClient()
 
   // Fetch talent details using normal client
