@@ -117,6 +117,10 @@ function LoginFormContent() {
         setLoading(true)
         setError('')
         try {
+            // Clear any leftover registration role intent so login preserves existing account role
+            localStorage.removeItem('pending_oauth_role')
+            document.cookie = 'pending_oauth_role=; Path=/; Max-Age=0; SameSite=Lax'
+
             const supabase = createClient()
 
             // Get the correct redirect URL

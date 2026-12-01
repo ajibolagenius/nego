@@ -2,10 +2,11 @@
 
 import { Eye, EyeSlash, Envelope, Lock, User, SpinnerGap, GoogleLogo, UserCircle, Briefcase, Check, X } from '@phosphor-icons/react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { useState, useCallback, useEffect, ReactNode } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { useState, useCallback, useEffect, ReactNode, Suspense } from 'react'
 import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
+import { isValidUsername } from '@/lib/talent-url'
 
 type UserRole = 'client' | 'talent'
 
@@ -33,11 +34,27 @@ const isPasswordStrong = (requirements: PasswordRequirements): boolean => {
     return Object.values(requirements).every(req => req === true)
 }
 
-export default function RegisterPage() {
+const CLIENT_HIGHLIGHTS = [
+    'Browse verified talent profiles, photos, and service menus',
+    'Book appointments, message talent privately, and save favorites',
+    'Unlock exclusive media and send gifts using your Nego wallet',
+]
+
+const TALENT_HIGHLIGHTS = [
+    'Build a public profile with your own custom link (/t/username)',
+    'Set your service menu, rates, media gallery, and availability',
+    'Accept bookings, receive gifts & unlocks, and withdraw earnings',
+]
+
+function RegisterFormContent() {
     const router = useRouter()
+    const searchParams = useSearchParams()
+    const roleParam = searchParams.get('role')
+    const initialRole: UserRole | null =
+        roleParam === 'client' || roleParam === 'talent' ? roleParam : null
 
     const [step, setStep] = useState(1)
-    const [role, setRole] = useState<UserRole>('client')
+    const [role, setRole] = useState<UserRole | null>(initialRole)
     const [name, setName] = useState('')
     const [username, setUsername] = useState('')
     const [email, setEmail] = useState('')
@@ -101,39 +118,37 @@ export default function RegisterPage() {
             return false
         }
 
-        // Username format validation
         if (trimmed.length < 3) {
             setUsernameError('Username must be at least 3 characters')
             setUsernameValid(false)
             return false
         }
-        if (trimmed.length > 20) {
-            setUsernameError('Username must be 20 characters or less')
+        if (trimmed.length > 30) {
+            setUsernameError('Username must be 30 characters or less')
             setUsernameValid(false)
             return false
         }
-        if (!/^[a-z0-9_-]+$/.test(trimmed)) {
-            setUsernameError('Username can only contain lowercase letters, numbers, hyphens, and underscores')
+        if (!isValidUsername(trimmed)) {
+            setUsernameError('Username must contain at least one letter or number and use only lowercase letters, numbers, hyphens, and underscores')
             setUsernameValid(false)
             return false
         }
 
-        // Check if username is available
+        // Check if username or talent profile slug is already taken
         setCheckingUsername(true)
         try {
             const supabase = createClient()
-            const { data, error } = await supabase
+            const { data, error: queryError } = await supabase
                 .from('profiles')
                 .select('id')
-                .eq('username', trimmed)
-                .single()
+                .or(`username.eq.${trimmed},and(role.eq.talent,slug.eq.${trimmed})`)
+                .limit(1)
 
-            if (error && error.code !== 'PGRST116') {
-                // PGRST116 is "not found" which is what we want
-                throw error
+            if (queryError) {
+                throw queryError
             }
 
-            if (data) {
+            if (data && data.length > 0) {
                 setUsernameError('This username is already taken')
                 setUsernameValid(false)
                 return false
@@ -185,7 +200,13 @@ export default function RegisterPage() {
 
     // Debounce username validation
     useEffect(() => {
-        if (role === 'talent' && username) {
+        if (role === 'talent') {
+            if (!username) {
+                setUsernameError('')
+                setUsernameValid(false)
+                return
+            }
+            setUsernameValid(false)
             const timer = setTimeout(() => {
                 validateUsername(username)
             }, 500)
@@ -210,26 +231,33 @@ export default function RegisterPage() {
 
     const handleRegister = async (e: React.FormEvent) => {
         e.preventDefault()
+        if (!role) {
+            setStep(1)
+            return
+        }
+
         setLoading(true)
         setError('')
 
         // Read live DOM values as a fallback in case browser/OS autofill set the
-        // input's value without firing React's onChange, leaving `name`/`email`/
-        // `password` state stale even though the fields appear filled.
+        // input's value without firing React's onChange, leaving state stale.
         const form = e.currentTarget as HTMLFormElement
         const liveName = (form.elements.namedItem('register-name') as HTMLInputElement)?.value ?? name
         const liveEmail = (form.elements.namedItem('register-email') as HTMLInputElement)?.value ?? email
         const livePassword = (form.elements.namedItem('register-password') as HTMLInputElement)?.value ?? password
+        const liveUsernameRaw = (form.elements.namedItem('register-username') as HTMLInputElement)?.value ?? username
+        const liveUsername = liveUsernameRaw.trim().toLowerCase()
 
         if (liveName !== name) setName(liveName)
         if (liveEmail !== email) setEmail(liveEmail)
         if (livePassword !== password) setPassword(livePassword)
+        if (role === 'talent' && liveUsername !== username) setUsername(liveUsername)
 
-        // Validate all fields using the live values, not potentially-stale state
+        // Validate all fields using the live values
         const nameValidated = validateName(liveName)
         const emailValidated = validateEmail(liveEmail)
         const passwordStrong = isPasswordStrong(checkPasswordStrength(livePassword))
-        const usernameValidated = role === 'talent' ? await validateUsername(username) : true
+        const usernameValidated = role === 'talent' ? await validateUsername(liveUsername) : true
         const genderValidated = role === 'talent' ? !!gender : true
 
         if (!nameValidated || !emailValidated || !passwordStrong || !usernameValidated || !genderValidated) {
@@ -241,89 +269,78 @@ export default function RegisterPage() {
         try {
             const supabase = createClient()
 
-            // Sign up with role in metadata - DB trigger will handle profile creation
-            const { data, error } = await supabase.auth.signUp({
+            // Sign up with role in metadata - DB trigger and create-profile API enforce the chosen role
+            const { data, error: signUpError } = await supabase.auth.signUp({
                 email: liveEmail.trim().toLowerCase(),
                 password: livePassword,
                 options: {
                     data: {
                         full_name: liveName.trim(),
                         role: role,
-                        username: role === 'talent' ? username.trim().toLowerCase() : null,
+                        username: role === 'talent' ? liveUsername : null,
                         gender: role === 'talent' ? gender : null,
                     },
                 },
             })
 
-            if (error) {
-                // Better error handling
-                if (error.message.includes('already registered') || error.message.includes('already exists')) {
+            if (signUpError) {
+                if (signUpError.message.includes('already registered') || signUpError.message.includes('already exists')) {
                     throw new Error('An account with this email already exists. Please sign in instead.')
                 }
-                // Check for redirect URL errors
-                if (error.message.includes('redirect_to') || error.message.includes('redirect')) {
-                    console.error('[Register] Redirect URL error:', error)
+                if (signUpError.message.includes('redirect_to') || signUpError.message.includes('redirect')) {
+                    console.error('[Register] Redirect URL error:', signUpError)
                     throw new Error('Registration failed due to configuration error. Please contact support.')
                 }
-                // Check for database trigger errors
-                if (error.message.includes('Database error') || error.status === 500) {
-                    console.error('[Register] Database error:', error)
+                if (signUpError.message.includes('Database error') || signUpError.status === 500) {
+                    console.error('[Register] Database error:', signUpError)
                     throw new Error('Registration failed. Please try again or contact support if the issue persists.')
                 }
-                
-                // Specifically handle Rate Limiting (429)
-                if (error.status === 429 || error.message.toLowerCase().includes('too many requests')) {
+                if (signUpError.status === 429 || signUpError.message.toLowerCase().includes('too many requests')) {
                     throw new Error('Too many registration attempts. Please wait a few minutes before trying again.')
                 }
-                
-                throw error
+
+                throw signUpError
             }
 
-            // Ensure profile exists (fallback if database trigger failed).
-            // Only attempt this when a session exists - the API route requires an
-            // authenticated caller, so it always 401s during the email-confirmation
-            // flow (data.session is null right after signUp). The DB trigger already
-            // creates the profile/wallet in that case.
+            // Enforce role, profile fields, wallet, and notification preferences server-side when session is active
+            let resolvedRole: string = role
             if (data.user && data.session) {
-                try {
-                    // Use API route to create profile/wallet server-side (bypasses RLS)
-                    const createProfileResponse = await fetch('/api/auth/create-profile', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify({
-                            userId: data.user.id,
-                            role: role,
-                            displayName: liveName.trim(),
-                            fullName: liveName.trim(),
-                            username: role === 'talent' ? username.trim().toLowerCase() : null,
-                            gender: role === 'talent' ? gender : null,
-                        }),
-                    })
+                const createProfileResponse = await fetch('/api/auth/create-profile', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        role: role,
+                        displayName: liveName.trim(),
+                        fullName: liveName.trim(),
+                        username: role === 'talent' ? liveUsername : null,
+                        gender: role === 'talent' ? gender : null,
+                    }),
+                })
 
-                    if (!createProfileResponse.ok) {
-                        const errorData = await createProfileResponse.json().catch(() => ({}))
-                        console.error('[Register] Error creating profile via API:', errorData)
-                        // Don't throw - user is created, profile can be created later
-                    } else {
-                        console.log('[Register] Profile and wallet created successfully via API')
-                    }
-                } catch (err) {
-                    console.error('[Register] Error ensuring profile/wallet exists:', err)
-                    // Continue anyway - user is created, profile/wallet can be created later
+                const profilePayload = (await createProfileResponse.json().catch(() => ({}))) as {
+                    role?: string
+                    error?: string
                 }
+
+                if (!createProfileResponse.ok) {
+                    throw new Error(
+                        profilePayload.error ||
+                        'Account created, but we could not finish setting up your profile role. Please try again.'
+                    )
+                }
+
+                resolvedRole = profilePayload.role ?? role
             }
 
-            // Redirect based on session status
+            // Redirect based on session status and enforced role
             if (data.user && data.session) {
-                // Request notification permission early (non-blocking)
                 if ('Notification' in window && Notification.permission === 'default') {
                     Notification.requestPermission().catch(() => {})
                 }
 
-                // User is logged in, redirect to dashboard (role-based routing happens there)
-                if (role === 'talent') {
+                if (resolvedRole === 'talent') {
                     router.push('/dashboard/talent')
                     router.refresh()
                 } else {
@@ -331,7 +348,6 @@ export default function RegisterPage() {
                     router.refresh()
                 }
             } else if (data.user && !data.session) {
-                // Email confirmation might be required by Supabase settings
                 setError('Account created! Please check your email to confirm, then sign in.')
                 setTimeout(() => {
                     router.push('/login')
@@ -339,12 +355,12 @@ export default function RegisterPage() {
             }
         } catch (err: unknown) {
             const errorMessage = err instanceof Error ? err.message : 'An error occurred while creating your account. Please try again.'
-            
+
             if (errorMessage.includes('Too many registration attempts')) {
-                const adminLink = role === 'talent' 
+                const adminLink = role === 'talent'
                     ? 'https://forms.gle/mL529dqZpqebthLB7'
                     : 'https://forms.gle/AcY6RA2jTMDtU3ci9'
-                
+
                 setError(
                     <div className="flex flex-col gap-1">
                         <span>{errorMessage}</span>
@@ -365,19 +381,23 @@ export default function RegisterPage() {
     }
 
     const handleGoogleSignup = async () => {
-        // Store the selected role in localStorage to retrieve after OAuth callback
+        if (!role) {
+            setStep(1)
+            return
+        }
+
+        setError('')
+        setLoading(true)
+
+        // Persist the selected role across localStorage, cookie, and callback query param
         localStorage.setItem('pending_oauth_role', role)
+        const secureFlag = window.location.protocol === 'https:' ? '; Secure' : ''
+        document.cookie = `pending_oauth_role=${encodeURIComponent(role)}; Path=/; Max-Age=600; SameSite=Lax${secureFlag}`
 
         const supabase = createClient()
+        const redirectUrl = `${window.location.origin}/auth/callback?role=${encodeURIComponent(role)}`
 
-        // Get the correct redirect URL
-        // Always use current origin - window.location.origin will be correct in production
-        const redirectUrl = `${window.location.origin}/auth/callback`
-
-        console.log('[Google Signup] Redirect URL:', redirectUrl)
-        console.log('[Google Signup] Current origin:', window.location.origin)
-
-        const { error } = await supabase.auth.signInWithOAuth({
+        const { error: oauthError } = await supabase.auth.signInWithOAuth({
             provider: 'google',
             options: {
                 redirectTo: redirectUrl,
@@ -388,12 +408,13 @@ export default function RegisterPage() {
             },
         })
 
-        if (error) {
-            if (error.status === 429 || error.message.toLowerCase().includes('too many requests')) {
-                const adminLink = role === 'talent' 
+        if (oauthError) {
+            setLoading(false)
+            if (oauthError.status === 429 || oauthError.message.toLowerCase().includes('too many requests')) {
+                const adminLink = role === 'talent'
                     ? 'https://forms.gle/mL529dqZpqebthLB7'
                     : 'https://forms.gle/AcY6RA2jTMDtU3ci9'
-                
+
                 setError(
                     <div className="flex flex-col gap-1">
                         <span>Too many registration attempts. Please wait a few minutes before trying again.</span>
@@ -406,7 +427,7 @@ export default function RegisterPage() {
                     </div>
                 )
             } else {
-                setError(error.message)
+                setError(oauthError.message)
             }
         }
     }
@@ -421,7 +442,7 @@ export default function RegisterPage() {
                 <div className="absolute bottom-1/4 left-1/4 w-72 h-72 bg-[#df2531]/5 rounded-full blur-[120px]" />
             </div>
 
-            <div className="relative w-full max-w-md">
+            <div className={`relative w-full ${step === 1 || !role ? 'max-w-lg' : 'max-w-md'}`}>
                 {/* Logo */}
                 <Link href="/" className="flex justify-center mb-8 animate-fade-in-up" aria-label="Nego home">
                     <span className="text-3xl logo-font">
@@ -432,66 +453,131 @@ export default function RegisterPage() {
 
                 {/* Card */}
                 <div className="bg-white/5 backdrop-blur-xl rounded-3xl p-8 border border-white/10">
-                    {step === 1 ? (
+                    {step === 1 || !role ? (
                         <div className="animate-fade-in-up" style={{ animationDelay: '0.1s' }}>
                             {/* Step 1: Choose Role */}
                             <div className="text-center mb-8">
                                 <h1 className="text-2xl font-bold text-white mb-2">Join Nego</h1>
-                                <p className="text-white/50 text-sm">Choose how you want to use Nego</p>
+                                <p className="text-white/50 text-sm">Select the account type that fits how you want to use Nego</p>
                             </div>
 
-                            <div className="space-y-4 mb-8">
+                            <div className="space-y-4 mb-6">
                                 {/* Client option */}
                                 <button
+                                    type="button"
                                     onClick={() => setRole('client')}
-                                    className={`w-full p-5 rounded-xl border-2 transition-all duration-300 text-left ${role === 'client'
+                                    className={`w-full p-5 rounded-2xl border-2 transition-all duration-300 text-left ${role === 'client'
                                         ? 'border-[#df2531] bg-[#df2531]/10'
                                         : 'border-white/10 bg-white/5 hover:border-white/20'
                                         }`}
                                     aria-label="Select client role"
                                     aria-pressed={role === 'client'}
                                 >
-                                    <div className="flex items-start gap-4">
-                                        <div className={`w-12 h-12 rounded-full flex items-center justify-center ${role === 'client' ? 'bg-[#df2531]' : 'bg-white/10'
-                                            }`}>
-                                            <UserCircle size={24} weight="duotone" className="text-white" aria-hidden="true" />
+                                    <div className="flex items-start justify-between gap-3 mb-3">
+                                        <div className="flex items-start gap-3.5">
+                                            <div className={`w-11 h-11 rounded-full shrink-0 flex items-center justify-center ${role === 'client' ? 'bg-[#df2531]' : 'bg-white/10'
+                                                }`}>
+                                                <UserCircle size={22} weight="duotone" className="text-white" aria-hidden="true" />
+                                            </div>
+                                            <div>
+                                                <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-white/60 bg-white/10 px-2 py-0.5 rounded-full mb-1.5">
+                                                    For Booking
+                                                </span>
+                                                <h3 className="text-white font-semibold text-base">I&apos;m a Client</h3>
+                                                <p className="text-white/60 text-sm mt-0.5">
+                                                    Looking to discover, connect with, and book verified talent.
+                                                </p>
+                                            </div>
                                         </div>
-                                        <div>
-                                            <h3 className="text-white font-semibold mb-1">I&apos;m a Client</h3>
-                                            <p className="text-white/50 text-sm">Browse and book elite talent for events and companionship</p>
-                                        </div>
+                                        <span
+                                            className={`w-5 h-5 rounded-full shrink-0 mt-1 flex items-center justify-center border transition-colors ${role === 'client'
+                                                ? 'border-[#df2531] bg-[#df2531]'
+                                                : 'border-white/30 bg-transparent'
+                                                }`}
+                                            aria-hidden="true"
+                                        >
+                                            {role === 'client' && <Check size={12} weight="bold" className="text-white" />}
+                                        </span>
                                     </div>
+                                    <ul className="space-y-1.5 pl-14 text-xs text-white/60">
+                                        {CLIENT_HIGHLIGHTS.map((item) => (
+                                            <li key={item} className="flex items-start gap-2">
+                                                <Check size={14} className="text-[#df2531] shrink-0 mt-0.5" aria-hidden="true" />
+                                                <span>{item}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
                                 </button>
 
                                 {/* Talent option */}
                                 <button
+                                    type="button"
                                     onClick={() => setRole('talent')}
-                                    className={`w-full p-5 rounded-xl border-2 transition-all duration-300 text-left ${role === 'talent'
+                                    className={`w-full p-5 rounded-2xl border-2 transition-all duration-300 text-left ${role === 'talent'
                                         ? 'border-[#df2531] bg-[#df2531]/10'
                                         : 'border-white/10 bg-white/5 hover:border-white/20'
                                         }`}
                                     aria-label="Select talent role"
                                     aria-pressed={role === 'talent'}
                                 >
-                                    <div className="flex items-start gap-4">
-                                        <div className={`w-12 h-12 rounded-full flex items-center justify-center ${role === 'talent' ? 'bg-[#df2531]' : 'bg-white/10'
-                                            }`}>
-                                            <Briefcase size={24} weight="duotone" className="text-white" aria-hidden="true" />
+                                    <div className="flex items-start justify-between gap-3 mb-3">
+                                        <div className="flex items-start gap-3.5">
+                                            <div className={`w-11 h-11 rounded-full shrink-0 flex items-center justify-center ${role === 'talent' ? 'bg-[#df2531]' : 'bg-white/10'
+                                                }`}>
+                                                <Briefcase size={22} weight="duotone" className="text-white" aria-hidden="true" />
+                                            </div>
+                                            <div>
+                                                <span className="inline-block text-[11px] font-semibold uppercase tracking-wider text-white/60 bg-white/10 px-2 py-0.5 rounded-full mb-1.5">
+                                                    For Earning
+                                                </span>
+                                                <h3 className="text-white font-semibold text-base">I&apos;m a Talent</h3>
+                                                <p className="text-white/60 text-sm mt-0.5">
+                                                    Offering companionship, event appearances, or exclusive content.
+                                                </p>
+                                            </div>
                                         </div>
-                                        <div>
-                                            <h3 className="text-white font-semibold mb-1">I&apos;m a Talent</h3>
-                                            <p className="text-white/50 text-sm">Create your profile and connect with discerning clients</p>
-                                        </div>
+                                        <span
+                                            className={`w-5 h-5 rounded-full shrink-0 mt-1 flex items-center justify-center border transition-colors ${role === 'talent'
+                                                ? 'border-[#df2531] bg-[#df2531]'
+                                                : 'border-white/30 bg-transparent'
+                                                }`}
+                                            aria-hidden="true"
+                                        >
+                                            {role === 'talent' && <Check size={12} weight="bold" className="text-white" />}
+                                        </span>
                                     </div>
+                                    <ul className="space-y-1.5 pl-14 text-xs text-white/60">
+                                        {TALENT_HIGHLIGHTS.map((item) => (
+                                            <li key={item} className="flex items-start gap-2">
+                                                <Check size={14} className="text-[#df2531] shrink-0 mt-0.5" aria-hidden="true" />
+                                                <span>{item}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
                                 </button>
                             </div>
 
+                            <p className="text-center text-white/45 text-xs mb-6 leading-relaxed">
+                                Not sure which to choose? Pick <span className="text-white/80 font-medium">Client</span> to browse and book others, or <span className="text-white/80 font-medium">Talent</span> to list your services and get booked.
+                            </p>
+
                             <Button
-                                onClick={() => setStep(2)}
-                                className="w-full bg-[#df2531] hover:bg-[#c41f2a] text-white font-bold py-3 rounded-xl"
+                                type="button"
+                                onClick={() => {
+                                    if (role) {
+                                        setError('')
+                                        setStep(2)
+                                    }
+                                }}
+                                disabled={!role}
+                                className="w-full bg-[#df2531] hover:bg-[#c41f2a] text-white font-bold py-3 rounded-xl disabled:opacity-40"
                                 aria-label="Continue to registration form"
                             >
-                                Continue
+                                {!role
+                                    ? 'Select an account type to continue'
+                                    : role === 'client'
+                                        ? 'Continue as a Client'
+                                        : 'Continue as a Talent'}
                             </Button>
                         </div>
                     ) : (
@@ -499,16 +585,25 @@ export default function RegisterPage() {
                             {/* Step 2: Registration Form */}
                             <div className="text-center mb-8">
                                 <button
-                                    onClick={() => setStep(1)}
+                                    type="button"
+                                    onClick={() => {
+                                        setError('')
+                                        setStep(1)
+                                    }}
                                     className="text-white/50 text-sm hover:text-white mb-4 flex items-center justify-center gap-1 mx-auto transition-colors"
                                     aria-label="Go back to role selection"
                                 >
-                                    ← Back
+                                    ← Change account type
                                 </button>
-                                <h1 className="text-2xl font-bold text-white mb-2">Create Account</h1>
-                                <p className="text-white/50 text-sm">
-                                    Signing up as a {role === 'client' ? 'Client' : 'Talent'}
-                                </p>
+                                <h1 className="text-2xl font-bold text-white mb-3">Create Account</h1>
+                                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#df2531]/15 border border-[#df2531]/30 text-white text-xs font-medium">
+                                    {role === 'talent' ? (
+                                        <Briefcase size={14} weight="duotone" className="text-[#df2531]" aria-hidden="true" />
+                                    ) : (
+                                        <UserCircle size={14} weight="duotone" className="text-[#df2531]" aria-hidden="true" />
+                                    )}
+                                    <span>{role === 'talent' ? 'Talent Account' : 'Client Account'}</span>
+                                </div>
                             </div>
 
                             {/* Error message */}
@@ -794,7 +889,7 @@ export default function RegisterPage() {
                                     type="submit"
                                     disabled={loading || checkingUsername || (role === 'talent' && (!usernameValid || !gender))}
                                     className="w-full bg-[#df2531] hover:bg-[#c41f2a] text-white font-bold py-3 rounded-xl transition-all duration-300 disabled:opacity-50"
-                                    aria-label="Create account"
+                                    aria-label={role === 'talent' ? 'Create talent account' : 'Create client account'}
                                 >
                                     {loading ? (
                                         <>
@@ -803,7 +898,7 @@ export default function RegisterPage() {
                                             Creating account...
                                         </>
                                     ) : (
-                                        'Create Account'
+                                        role === 'talent' ? 'Create Talent Account' : 'Create Client Account'
                                     )}
                                 </Button>
                             </form>
@@ -821,10 +916,10 @@ export default function RegisterPage() {
                                 onClick={handleGoogleSignup}
                                 disabled={loading}
                                 className="w-full bg-white/5 hover:bg-white/10 text-white border border-white/10 py-3 rounded-xl transition-all duration-300 flex items-center justify-center gap-3"
-                                aria-label="Continue with Google"
+                                aria-label={role === 'talent' ? 'Continue with Google as Talent' : 'Continue with Google as Client'}
                             >
                                 <GoogleLogo size={20} weight="bold" aria-hidden="true" />
-                                Continue with Google
+                                {role === 'talent' ? 'Continue with Google as Talent' : 'Continue with Google as Client'}
                             </Button>
                         </div>
                     )}
@@ -839,5 +934,29 @@ export default function RegisterPage() {
                 </div>
             </div>
         </main>
+    )
+}
+
+export default function RegisterPage() {
+    return (
+        <Suspense fallback={
+            <main className="min-h-screen bg-black flex items-center justify-center p-4 pt-20">
+                <div className="relative w-full max-w-lg">
+                    <div className="flex justify-center mb-8">
+                        <span className="text-3xl logo-font">
+                            <span className="text-white">NEGO</span>
+                            <span className="text-[#df2531]">.</span>
+                        </span>
+                    </div>
+                    <div className="bg-white/5 backdrop-blur-xl rounded-3xl p-8 border border-white/10">
+                        <div className="flex items-center justify-center py-8">
+                            <SpinnerGap size={32} className="animate-spin text-[#df2531]" />
+                        </div>
+                    </div>
+                </div>
+            </main>
+        }>
+            <RegisterFormContent />
+        </Suspense>
     )
 }

@@ -5,6 +5,12 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 
+type ResolvedRole = 'client' | 'talent' | 'admin'
+
+function isValidResolvedRole(value: string | null): value is ResolvedRole {
+    return value === 'client' || value === 'talent' || value === 'admin'
+}
+
 export default function AuthCallbackPage() {
     const router = useRouter()
     const [status, setStatus] = useState('Completing sign in...')
@@ -26,141 +32,116 @@ export default function AuthCallbackPage() {
                 }
 
                 if (!session?.user) {
-                    // No session, redirect to login
                     router.push('/login?error=' + encodeURIComponent('No active session found. Please sign in again.'))
                     return
                 }
 
                 setStatus('Setting up your account...')
 
-                // Check if there's a pending role from OAuth signup
-                const pendingRole = localStorage.getItem('pending_oauth_role')
+                const searchParams = new URLSearchParams(window.location.search)
+                const roleApplied = searchParams.get('role_applied') === '1'
+                const appliedRole = searchParams.get('role')
 
-                if (pendingRole) {
-                    // Validate role
+                const pendingRole = localStorage.getItem('pending_oauth_role')
+                localStorage.removeItem('pending_oauth_role')
+                document.cookie = 'pending_oauth_role=; Path=/; Max-Age=0; SameSite=Lax'
+
+                let resolvedRole: ResolvedRole = 'client'
+
+                if (roleApplied && isValidResolvedRole(appliedRole)) {
+                    resolvedRole = appliedRole
+                } else if (pendingRole) {
                     if (pendingRole !== 'client' && pendingRole !== 'talent') {
                         console.error('[Auth Callback] Invalid role:', pendingRole)
-                        localStorage.removeItem('pending_oauth_role')
                         throw new Error('Invalid account type. Please try again.')
                     }
 
-                    // Check if profile exists
-                    const { data: existingProfile } = await supabase
-                        .from('profiles')
-                        .select('id, role')
-                        .eq('id', session.user.id)
-                        .single()
+                    const response = await fetch('/api/auth/create-profile', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({
+                            role: pendingRole,
+                            source: 'oauth',
+                        }),
+                    })
 
-                    if (existingProfile) {
-                        // Profile exists, update it
-                        const { error: updateError } = await supabase
-                            .from('profiles')
-                            .update({
-                                role: pendingRole,
-                                display_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name || existingProfile.role,
-                                username: session.user.user_metadata?.username || null,
-                                avatar_url: session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || null,
-                                updated_at: new Date().toISOString()
-                            })
-                            .eq('id', session.user.id)
-
-                        if (updateError) {
-                            console.error('[Auth Callback] Profile update error:', updateError)
-                            // Continue anyway, role might already be set
-                        }
-                    } else {
-                        // Profile doesn't exist, create it (fallback)
-                        const { error: createError } = await supabase
-                            .from('profiles')
-                            .insert({
-                                id: session.user.id,
-                                role: pendingRole,
-                                display_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name || 'User',
-                                username: session.user.user_metadata?.username || null,
-                                avatar_url: session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture,
-                                email: session.user.email || ''
-                            })
-
-                        if (createError) {
-                            console.error('[Auth Callback] Profile creation error:', createError)
-                            // Continue anyway, might be created by trigger
-                        }
+                    const payload = (await response.json().catch(() => ({}))) as {
+                        role?: string
+                        error?: string
                     }
 
-                    // Clean up
-                    localStorage.removeItem('pending_oauth_role')
-
-                    setStatus('Redirecting...')
-
-                    // Request notification permission early (non-blocking)
-                    if ('Notification' in window && Notification.permission === 'default') {
-                        Notification.requestPermission().catch(() => {})
+                    if (!response.ok) {
+                        throw new Error(payload.error || 'Failed to configure your account type. Please try again.')
                     }
 
-                    // Redirect to dashboard (role-based routing handled by dashboard/middleware)
-                    router.push('/dashboard')
-                    router.refresh()
+                    resolvedRole = isValidResolvedRole(payload.role ?? null) ? payload.role! : pendingRole
                 } else {
-                    // Existing user - fetch their role and redirect appropriately
                     setStatus('Loading your profile...')
 
-                    const { error: profileError } = await supabase
+                    const { data: existingProfile, error: profileError } = await supabase
                         .from('profiles')
                         .select('role')
                         .eq('id', session.user.id)
-                        .single()
+                        .maybeSingle()
 
                     if (profileError) {
                         console.error('[Auth Callback] Profile fetch error:', profileError)
-                        // Profile might not exist, create it with default role
-                        const { error: createError } = await supabase
-                            .from('profiles')
-                            .insert({
-                                id: session.user.id,
+                    }
+
+                    if (!existingProfile) {
+                        const response = await fetch('/api/auth/create-profile', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                            },
+                            body: JSON.stringify({
                                 role: 'client',
-                                display_name: session.user.user_metadata?.full_name || session.user.user_metadata?.name || 'User',
-                                avatar_url: session.user.user_metadata?.avatar_url || session.user.user_metadata?.picture || null,
-                                email: session.user.email || ''
-                            })
+                                source: 'oauth',
+                            }),
+                        })
 
-                        if (createError) {
-                            console.error('[Auth Callback] Profile creation fallback error:', createError)
+                        const payload = (await response.json().catch(() => ({}))) as {
+                            role?: string
+                            error?: string
                         }
 
-                        setStatus('Redirecting...')
-
-                        if ('Notification' in window && Notification.permission === 'default') {
-                            Notification.requestPermission().catch(() => {})
+                        if (!response.ok) {
+                            throw new Error(payload.error || 'Failed to set up your profile. Please try again.')
                         }
 
-                        router.push('/dashboard')
-                        router.refresh()
-                        return
+                        resolvedRole = isValidResolvedRole(payload.role ?? null) ? payload.role! : 'client'
+                    } else if (isValidResolvedRole(existingProfile.role)) {
+                        resolvedRole = existingProfile.role
                     }
-
-                    setStatus('Redirecting...')
-
-                    if ('Notification' in window && Notification.permission === 'default') {
-                        Notification.requestPermission().catch(() => {})
-                    }
-
-                    // Redirect to dashboard (role-based routing handled by dashboard/middleware)
-                    router.push('/dashboard')
-                    router.refresh()
                 }
+
+                setStatus('Redirecting...')
+
+                if ('Notification' in window && Notification.permission === 'default') {
+                    Notification.requestPermission().catch(() => {})
+                }
+
+                if (resolvedRole === 'admin') {
+                    router.push('/admin')
+                } else if (resolvedRole === 'talent') {
+                    router.push('/dashboard/talent')
+                } else {
+                    router.push('/dashboard')
+                }
+                router.refresh()
             } catch (err) {
                 console.error('[Auth Callback] Error:', err)
                 const errorMessage = err instanceof Error ? err.message : 'Authentication failed. Please try again.'
                 setError(errorMessage)
 
-                // Auto-redirect to login on critical errors after 3 seconds
                 setTimeout(() => {
                     router.push('/login?error=' + encodeURIComponent(errorMessage))
                 }, 3000)
             }
         }
 
-        // Small delay to ensure Supabase has processed the auth
         const timer = setTimeout(handleCallback, 500)
         return () => clearTimeout(timer)
     }, [router])
