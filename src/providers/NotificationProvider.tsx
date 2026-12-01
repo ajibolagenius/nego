@@ -26,18 +26,26 @@ export function NotificationProvider({ children, userId }: { children: React.Rea
 
     const fetchNotifications = useCallback(async () => {
         try {
-            const { data, error: fetchError } = await supabase
-                .from('notifications')
-                .select('*')
-                .eq('user_id', userId)
-                .order('created_at', { ascending: false })
-                .limit(20)
+            const [listResult, unreadResult] = await Promise.all([
+                supabase
+                    .from('notifications')
+                    .select('*')
+                    .eq('user_id', userId)
+                    .order('created_at', { ascending: false })
+                    .limit(20),
+                supabase
+                    .from('notifications')
+                    .select('id', { count: 'exact', head: true })
+                    .eq('user_id', userId)
+                    .eq('is_read', false),
+            ])
 
-            if (fetchError) throw fetchError
+            if (listResult.error) throw listResult.error
 
-            if (data) {
-                setNotifications(data as Notification[])
-                setUnreadCount(data.filter((n) => !n.is_read).length)
+            if (listResult.data) {
+                const rows = listResult.data as Notification[]
+                setNotifications(rows)
+                setUnreadCount(unreadResult.count ?? rows.filter((n) => !n.is_read).length)
             }
         } catch (err) {
             console.error('[NotificationProvider] Error fetching notifications:', err)
@@ -52,12 +60,10 @@ export function NotificationProvider({ children, userId }: { children: React.Rea
 
         fetchNotifications()
 
-        // Cleanup existing channel
         if (channelRef.current) {
             supabase.removeChannel(channelRef.current)
         }
 
-        // Subscribe to real-time changes
         const channel = supabase
             .channel(`notifications-global:${userId}`)
             .on(
@@ -70,11 +76,15 @@ export function NotificationProvider({ children, userId }: { children: React.Rea
                 },
                 (payload) => {
                     const newNotification = payload.new as Notification
-                    setNotifications((prev) => [newNotification, ...prev.slice(0, 19)])
-                    setUnreadCount((prev) => prev + 1)
-                    
-                    // Trigger a revalidation of routes if needed, or play a sound
-                    // router.refresh();
+                    setNotifications((prev) => {
+                        if (prev.some((n) => n.id === newNotification.id)) {
+                            return prev
+                        }
+                        if (!newNotification.is_read) {
+                            setUnreadCount((count) => count + 1)
+                        }
+                        return [newNotification, ...prev.slice(0, 19)]
+                    })
                 }
             )
             .on(
@@ -88,9 +98,33 @@ export function NotificationProvider({ children, userId }: { children: React.Rea
                 (payload) => {
                     const updatedNotification = payload.new as Notification
                     setNotifications((prev) => {
-                        const next = prev.map((n) => (n.id === updatedNotification.id ? updatedNotification : n))
-                        setUnreadCount(next.filter((n) => !n.is_read).length)
-                        return next
+                        const existing = prev.find((n) => n.id === updatedNotification.id)
+                        if (existing && existing.is_read !== updatedNotification.is_read) {
+                            setUnreadCount((count) =>
+                                updatedNotification.is_read ? Math.max(0, count - 1) : count + 1
+                            )
+                        }
+                        return prev.map((n) => (n.id === updatedNotification.id ? updatedNotification : n))
+                    })
+                }
+            )
+            .on(
+                'postgres_changes',
+                {
+                    event: 'DELETE',
+                    schema: 'public',
+                    table: 'notifications',
+                    filter: `user_id=eq.${userId}`,
+                },
+                (payload) => {
+                    const deletedId = (payload.old as { id?: string }).id
+                    if (!deletedId) return
+                    setNotifications((prev) => {
+                        const removed = prev.find((n) => n.id === deletedId)
+                        if (removed && !removed.is_read) {
+                            setUnreadCount((count) => Math.max(0, count - 1))
+                        }
+                        return prev.filter((n) => n.id !== deletedId)
                     })
                 }
             )
@@ -107,33 +141,39 @@ export function NotificationProvider({ children, userId }: { children: React.Rea
 
     const markAsRead = async (id: string) => {
         try {
-            const { error } = await supabase
+            const { error: updateError } = await supabase
                 .from('notifications')
                 .update({ is_read: true })
                 .eq('id', id)
+                .eq('user_id', userId)
 
-            if (error) throw error
-            
-            setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n))
-            setUnreadCount(prev => Math.max(0, prev - 1))
+            if (updateError) throw updateError
+
+            setNotifications((prev) => {
+                const target = prev.find((n) => n.id === id)
+                if (target && !target.is_read) {
+                    setUnreadCount((count) => Math.max(0, count - 1))
+                }
+                return prev.map((n) => (n.id === id ? { ...n, is_read: true } : n))
+            })
         } catch (err) {
             console.error('[NotificationProvider] Error marking as read:', err)
         }
     }
 
     const markAllAsRead = async () => {
-        const unreadIds = notifications.filter(n => !n.is_read).map(n => n.id)
-        if (unreadIds.length === 0) return
+        if (unreadCount === 0 && notifications.every((n) => n.is_read)) return
 
         try {
-            const { error } = await supabase
+            const { error: updateError } = await supabase
                 .from('notifications')
                 .update({ is_read: true })
-                .in('id', unreadIds)
+                .eq('user_id', userId)
+                .eq('is_read', false)
 
-            if (error) throw error
+            if (updateError) throw updateError
 
-            setNotifications(prev => prev.map(n => ({ ...n, is_read: true })))
+            setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })))
             setUnreadCount(0)
         } catch (err) {
             console.error('[NotificationProvider] Error marking all as read:', err)
@@ -147,7 +187,7 @@ export function NotificationProvider({ children, userId }: { children: React.Rea
         error,
         markAsRead,
         markAllAsRead,
-        refresh: fetchNotifications
+        refresh: fetchNotifications,
     }
 
     return <NotificationContext.Provider value={value}>{children}</NotificationContext.Provider>

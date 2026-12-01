@@ -150,24 +150,6 @@ BEGIN
         (p_sender_id, -p_amount, -p_amount, 'gift', 'completed', 'Gift to ' || v_recipient_name, v_gift_id),
         (p_recipient_id, p_amount, p_amount, 'gift', 'completed', 'Gift from ' || v_sender_name, v_gift_id);
 
-    INSERT INTO public.notifications (user_id, type, title, message, data)
-    VALUES (
-        p_recipient_id,
-        'general',
-        'You received a gift! 🎁',
-        CASE
-            WHEN p_message IS NOT NULL AND p_message != ''
-            THEN v_sender_name || ' sent you ' || p_amount || ' coins: "' || LEFT(p_message, 100) || CASE WHEN LENGTH(p_message) > 100 THEN '...' ELSE '' END || '"'
-            ELSE v_sender_name || ' sent you ' || p_amount || ' coins'
-        END,
-        jsonb_build_object(
-            'gift_id', v_gift_id,
-            'gift_amount', p_amount,
-            'sender_id', p_sender_id,
-            'sender_name', v_sender_name
-        )
-    );
-
     RETURN json_build_object(
         'success', true,
         'message', 'Gift sent successfully',

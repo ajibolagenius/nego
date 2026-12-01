@@ -187,6 +187,11 @@ async function sendPushToUsers(userIds: string[], payload: NotificationContent):
         const reason = result.reason
         if (reason instanceof Error && (reason.message.includes('expired') || reason.message.includes('Invalid'))) {
             expiredEndpoints.push(subscriptions[index]!.endpoint as string)
+        } else {
+            console.error('[Notifications] Push delivery failed:', {
+                userId: subscriptions[index]?.user_id,
+                error: reason instanceof Error ? reason.message : String(reason),
+            })
         }
     })
 
@@ -208,11 +213,14 @@ async function sendEmailToUsers(userIds: string[], payload: NotificationContent)
     const supabase = createApiClient()
     const { data: profiles } = await supabase
         .from('profiles')
-        .select('id, display_name, full_name')
+        .select('id, display_name, full_name, email')
         .in('id', userIds)
 
-    const profileById = new Map<string, { display_name?: string | null; full_name?: string | null }>(
-        (profiles || []).map((row) => [row.id as string, row as { display_name?: string | null; full_name?: string | null }])
+    const profileById = new Map<string, { display_name?: string | null; full_name?: string | null; email?: string | null }>(
+        (profiles || []).map((row) => [
+            row.id as string,
+            row as { display_name?: string | null; full_name?: string | null; email?: string | null },
+        ])
     )
 
     const resolved = await Promise.all(
@@ -230,8 +238,11 @@ async function sendEmailToUsers(userIds: string[], payload: NotificationContent)
                 return null
             }
 
-            const userResponse = await supabase.auth.admin.getUserById(userId)
-            const email = userResponse.data.user?.email
+            let email = profile?.email?.trim() || null
+            if (!email) {
+                const userResponse = await supabase.auth.admin.getUserById(userId)
+                email = userResponse.data.user?.email || null
+            }
             if (!email) {
                 return null
             }
@@ -335,22 +346,23 @@ export async function notifyTargets(params: NotifyTargetsParams): Promise<Notifi
             }
         }
 
-        const { pushed, failedPushes } = await sendPushToUsers(pushRecipients, {
-            type,
-            title,
-            message,
-            data,
-            url,
-        })
-
-        // Email is best-effort; failures should not fail in-app or push delivery.
-        const { emailed, failedEmails } = await sendEmailToUsers(emailRecipients, {
-            type,
-            title,
-            message,
-            data,
-            url,
-        })
+        const [{ pushed, failedPushes }, { emailed, failedEmails }] = await Promise.all([
+            sendPushToUsers(pushRecipients, {
+                type,
+                title,
+                message,
+                data,
+                url,
+            }),
+            // Email is best-effort; failures should not fail in-app or push delivery.
+            sendEmailToUsers(emailRecipients, {
+                type,
+                title,
+                message,
+                data,
+                url,
+            }),
+        ])
 
         return {
             // Delivery on at least one channel counts as success. Only report

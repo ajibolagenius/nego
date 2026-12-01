@@ -987,7 +987,12 @@ export function TalentProfileClient({ talent: initialTalent, currentUser, wallet
                         type: 'booking_request',
                         title: 'New Booking Request!',
                         message: 'You have a new booking request. Check it out and respond!',
-                        data: { booking_id: booking.id, total_price: totalPrice },
+                        data: {
+                            booking_id: booking.id,
+                            total_price: booking.total_price ?? totalPrice,
+                            amount: booking.total_price ?? totalPrice,
+                            client_name: currentUser?.display_name || currentUser?.full_name || 'A client',
+                        },
                         url: `/dashboard/bookings/${booking.id}`,
                     }),
                 })

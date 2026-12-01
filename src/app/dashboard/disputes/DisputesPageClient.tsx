@@ -86,17 +86,22 @@ export function DisputesPageClient({ userId, disputes, bookings }: DisputesPageC
             // Notify the other party and admins about the dispute. The server
             // derives the actual target from the booking record itself rather
             // than trusting client-supplied target ids.
-            fetch('/api/notifications/dispatch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    type: 'dispute_filed',
-                    title: 'New Dispute Filed',
-                    message: `A dispute has been filed regarding booking. Title: ${formData.title}`,
-                    data: { booking_id: formData.booking_id, dispute_type: formData.dispute_type },
-                    url: `/dashboard/disputes`,
-                }),
-            }).catch(err => console.error('[Dispute] Notification dispatch failed:', err))
+            try {
+                await fetch('/api/notifications/dispatch', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    keepalive: true,
+                    body: JSON.stringify({
+                        type: 'dispute_filed',
+                        title: 'New Dispute Filed',
+                        message: `A dispute has been filed regarding booking. Title: ${formData.title}`,
+                        data: { booking_id: formData.booking_id, dispute_type: formData.dispute_type },
+                        url: `/dashboard/disputes`,
+                    }),
+                })
+            } catch (err) {
+                console.error('[Dispute] Notification dispatch failed:', err)
+            }
 
             setShowForm(false)
             setFormData({

@@ -175,7 +175,7 @@ export function NotificationBell({ userId: _userId }: NotificationBellProps) {
                         </div>
                     </div>
 
-                    <div className="max-height-[400px] overflow-y-auto custom-scrollbar">
+                    <div className="max-h-[400px] overflow-y-auto custom-scrollbar">
                         {loading && notifications.length === 0 ? (
                             <div className="p-8 text-center">
                                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500 mx-auto mb-4"></div>

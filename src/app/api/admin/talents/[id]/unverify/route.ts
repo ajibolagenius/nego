@@ -88,14 +88,18 @@ export async function POST(
         })
 
         // Notify talent they've been unverified
-        notifyUser({
-            userId: talentId,
-            type: 'talent_unverified',
-            title: 'Verification Status Updated',
-            message: 'Your verified status has been removed. Please contact support if you believe this was a mistake.',
-            data: { talent_id: talentId },
-            url: '/dashboard/talent',
-        }).catch(err => console.error('[Talent Unverify] Notification failed:', err))
+        try {
+            await notifyUser({
+                userId: talentId,
+                type: 'talent_unverified',
+                title: 'Verification Status Updated',
+                message: 'Your verified status has been removed. Please contact support if you believe this was a mistake.',
+                data: { talent_id: talentId },
+                url: '/dashboard/talent',
+            })
+        } catch (err) {
+            console.error('[Talent Unverify] Notification failed:', err)
+        }
 
         return NextResponse.json({
             success: true,

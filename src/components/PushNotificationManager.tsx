@@ -18,6 +18,8 @@ export function PushNotificationManager({ userId, presentation = 'settings' }: P
     const [permission, setPermission] = useState<PermissionState>('default')
     const [isSubscribed, setIsSubscribed] = useState(false)
     const [loading, setLoading] = useState(false)
+    const [testingPush, setTestingPush] = useState(false)
+    const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null)
     const [showPrompt, setShowPrompt] = useState(false)
 
     useEffect(() => {
@@ -135,26 +137,25 @@ export function PushNotificationManager({ userId, presentation = 'settings' }: P
 
             // Register service worker (required for push notifications)
             const registration = await registerServiceWorker()
-            // Wait for service worker to be ready
-            if (registration.installing) {
+            const installingWorker = registration.installing
+            if (installingWorker && installingWorker.state !== 'installed' && installingWorker.state !== 'activated') {
                 await new Promise<void>((resolve) => {
-                    registration.installing!.addEventListener('statechange', () => {
-                        if (registration.installing!.state === 'installed') {
+                    const onStateChange = () => {
+                        if (installingWorker.state === 'installed' || installingWorker.state === 'activated' || installingWorker.state === 'redundant') {
+                            installingWorker.removeEventListener('statechange', onStateChange)
                             resolve()
                         }
-                    })
+                    }
+                    installingWorker.addEventListener('statechange', onStateChange)
                 })
-            } else if (registration.waiting) {
-                // Already installed, activate it
-                await registration.update()
             }
 
+            const readyRegistration = await navigator.serviceWorker.ready
+
             // Get VAPID public key from server
-            const vapidKeyResponse = await fetch('/api/push/vapid-key')
+            const vapidKeyResponse = await fetch('/api/push/vapid-key', { cache: 'no-store' })
             if (!vapidKeyResponse.ok) {
-                // VAPID keys are optional - push notifications won't work without them
                 if (vapidKeyResponse.status === 503) {
-                    // Service unavailable - VAPID not configured (non-critical)
                     console.info('[PushNotificationManager] Push notifications are not configured. VAPID keys are optional.')
                     throw new Error('Push notifications are not configured. This is an optional feature.')
                 }
@@ -169,7 +170,7 @@ export function PushNotificationManager({ userId, presentation = 'settings' }: P
 
             // Subscribe to push notifications
             const applicationServerKey = urlBase64ToUint8Array(vapidPublicKey)
-            const subscription = await registration.pushManager.subscribe({
+            const subscription = await readyRegistration.pushManager.subscribe({
                 userVisibleOnly: true,
                 applicationServerKey: applicationServerKey as BufferSource,
             })
@@ -178,7 +179,7 @@ export function PushNotificationManager({ userId, presentation = 'settings' }: P
             const saveResponse = await fetch('/api/push/subscribe', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ subscription }),
+                body: JSON.stringify({ subscription: subscription.toJSON() }),
             })
 
             if (!saveResponse.ok) {
@@ -189,19 +190,8 @@ export function PushNotificationManager({ userId, presentation = 'settings' }: P
             setIsSubscribed(true)
             setShowPrompt(false)
 
-            // /api/push/subscribe already set push_enabled = true with the
-            // service-role client, so there is no second write to make here.
-            // Doing it from the browser was also unreliable: the upsert needed
-            // an existing preferences row to satisfy RLS on some accounts, and
-            // its failure was only logged — leaving a saved subscription paired
-            // with push_enabled = false, which drops every push.
-
-            // Confirm through the service worker rather than `new Notification()`:
-            // the direct constructor throws "Illegal constructor" on Android
-            // Chrome, so mobile users — most of this app's users — silently got
-            // no confirmation that enabling had worked.
             try {
-                await registration.showNotification('Notifications Enabled! 🔔', {
+                await readyRegistration.showNotification('Notifications Enabled! 🔔', {
                     body: 'You will now receive notifications from Nego',
                     icon: '/web-app-manifest-192x192.png',
                     badge: '/web-app-manifest-192x192.png',
@@ -283,6 +273,38 @@ export function PushNotificationManager({ userId, presentation = 'settings' }: P
             console.error('[PushNotificationManager] Unsubscribe error:', error)
         } finally {
             setLoading(false)
+        }
+    }
+
+    const sendTestPush = async () => {
+        setTestingPush(true)
+        setTestFeedback(null)
+        try {
+            const response = await fetch('/api/push/send', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    userId,
+                    title: 'Test Notification 🔔',
+                    body: 'Push notifications are working on this device!',
+                    url: '/dashboard/settings',
+                }),
+            })
+            const data = (await response.json().catch(() => ({}))) as {
+                sent?: number
+                error?: string
+            }
+            if (!response.ok || !data.sent) {
+                throw new Error(data.error || 'No push notifications could be delivered')
+            }
+            setTestFeedback({ ok: true, text: 'Test push sent! Check your notifications.' })
+        } catch (err) {
+            setTestFeedback({
+                ok: false,
+                text: err instanceof Error ? err.message : 'Failed to send test push',
+            })
+        } finally {
+            setTestingPush(false)
         }
     }
 
@@ -423,10 +445,10 @@ export function PushNotificationManager({ userId, presentation = 'settings' }: P
 
     if (isSubscribed) {
         return (
-            <div className="p-4 rounded-xl bg-green-500/10 border border-green-500/20">
-                <div className="flex items-center justify-between">
+            <div className="p-4 rounded-xl bg-green-500/10 border border-green-500/20 space-y-3">
+                <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
-                        <BellRinging size={20} weight="fill" className="text-green-400" />
+                        <BellRinging size={20} weight="fill" className="text-green-400 shrink-0" />
                         <div>
                             <p className="text-green-400 text-sm font-medium">Notifications Enabled</p>
                             <p className="text-green-400/70 text-xs">
@@ -434,14 +456,30 @@ export function PushNotificationManager({ userId, presentation = 'settings' }: P
                             </p>
                         </div>
                     </div>
-                    <button
-                        onClick={unsubscribe}
-                        disabled={loading}
-                        className="px-3 py-1.5 rounded-lg bg-white/10 text-white/60 text-xs hover:bg-white/20 transition-colors"
-                    >
-                        {loading ? 'Disabling...' : 'Disable'}
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                        <button
+                            type="button"
+                            onClick={sendTestPush}
+                            disabled={testingPush || loading}
+                            className="px-3 py-1.5 rounded-lg bg-green-500/20 text-green-300 text-xs hover:bg-green-500/30 transition-colors disabled:opacity-50"
+                        >
+                            {testingPush ? 'Sending...' : 'Test Push'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={unsubscribe}
+                            disabled={loading || testingPush}
+                            className="px-3 py-1.5 rounded-lg bg-white/10 text-white/60 text-xs hover:bg-white/20 transition-colors disabled:opacity-50"
+                        >
+                            {loading ? 'Disabling...' : 'Disable'}
+                        </button>
+                    </div>
                 </div>
+                {testFeedback && (
+                    <p className={`text-xs ${testFeedback.ok ? 'text-green-300' : 'text-red-400'}`}>
+                        {testFeedback.text}
+                    </p>
+                )}
             </div>
         )
     }
@@ -562,7 +600,7 @@ export function usePushNotification() {
 
         new Notification(title, {
             body,
-            icon: '/icon.svg',
+            icon: '/web-app-manifest-192x192.png',
             ...options
         })
     }, [])

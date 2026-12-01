@@ -71,14 +71,18 @@ export async function POST(
                 )
             }
 
-            notifyUser({
-                userId: booking.client_id,
-                type: 'booking_completed',
-                title: 'Booking Completed! 🎉',
-                message: 'Your booking has been completed. Don\'t forget to leave a review!',
-                data: { booking_id: id },
-                url: `/dashboard/bookings/${id}`,
-            }).catch(err => console.error('[Booking Complete] Notification failed:', err))
+            try {
+                await notifyUser({
+                    userId: booking.client_id,
+                    type: 'booking_completed',
+                    title: 'Booking Completed! 🎉',
+                    message: 'Your booking has been completed. Don\'t forget to leave a review!',
+                    data: { booking_id: id },
+                    url: `/dashboard/bookings/${id}`,
+                })
+            } catch (err) {
+                console.error('[Booking Complete] Notification failed:', err)
+            }
 
             return NextResponse.json({
                 success: true,
@@ -257,14 +261,18 @@ export async function POST(
             }
         }
 
-        notifyUser({
-            userId: booking.client_id,
-            type: 'booking_completed',
-            title: 'Booking Completed! 🎉',
-            message: 'Your booking has been completed. Don\'t forget to leave a review!',
-            data: { booking_id: id },
-            url: `/dashboard/bookings/${id}`,
-        }).catch(err => console.error('[Booking Complete] Notification failed:', err))
+        try {
+            await notifyUser({
+                userId: booking.client_id,
+                type: 'booking_completed',
+                title: 'Booking Completed! 🎉',
+                message: 'Your booking has been completed. Don\'t forget to leave a review!',
+                data: { booking_id: id },
+                url: `/dashboard/bookings/${id}`,
+            })
+        } catch (err) {
+            console.error('[Booking Complete] Notification failed:', err)
+        }
 
         return NextResponse.json({
             success: true,

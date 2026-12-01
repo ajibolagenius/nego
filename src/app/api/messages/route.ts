@@ -162,18 +162,22 @@ export async function POST(request: NextRequest) {
             ? (trimmedContent.length > 100 ? trimmedContent.substring(0, 100) + '...' : trimmedContent)
             : (rawMediaType === 'video' ? 'Sent a video 🎥' : 'Sent a photo 📷')
 
-        notifyUser({
-            userId: recipientId,
-            type: 'message_received',
-            title: `New message from ${senderName}`,
-            message: notificationText,
-            data: {
-                conversation_id: conversationId,
-                sender_id: user.id,
-                message_id: message.id,
-            },
-            url: `/dashboard/messages?conversation=${conversationId}`,
-        }).catch(err => console.error('[Message Send] Notification failed:', err))
+        try {
+            await notifyUser({
+                userId: recipientId,
+                type: 'message_received',
+                title: `New message from ${senderName}`,
+                message: notificationText,
+                data: {
+                    conversation_id: conversationId,
+                    sender_id: user.id,
+                    message_id: message.id,
+                },
+                url: `/dashboard/messages?conversation=${conversationId}`,
+            })
+        } catch (err) {
+            console.error('[Message Send] Notification failed:', err)
+        }
 
         const responseMessage = {
             ...message,

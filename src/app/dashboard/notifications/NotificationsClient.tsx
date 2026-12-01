@@ -87,7 +87,11 @@ export function NotificationsClient({ user, profile, notifications: initialNotif
                 (payload) => {
                     console.log('[Notifications] Real-time INSERT:', payload.new)
                     const newNotification = payload.new as Notification
-                    setNotificationsList((prev) => [newNotification, ...prev])
+                    setNotificationsList((prev) =>
+                        prev.some((n) => n.id === newNotification.id)
+                            ? prev
+                            : [newNotification, ...prev]
+                    )
                 }
             )
             .on(

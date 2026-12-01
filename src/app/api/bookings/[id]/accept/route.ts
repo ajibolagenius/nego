@@ -167,14 +167,18 @@ export async function POST(
         const updatedBooking = updatedBookings[0]
 
         // Notify client that their booking was accepted
-        notifyUser({
-            userId: booking.client_id,
-            type: 'booking_accepted',
-            title: 'Booking Accepted! ✅',
-            message: 'Your booking request has been accepted. Get ready for your appointment!',
-            data: { booking_id: id },
-            url: `/dashboard/bookings/${id}`,
-        }).catch(err => console.error('[Booking Accept] Notification failed:', err))
+        try {
+            await notifyUser({
+                userId: booking.client_id,
+                type: 'booking_accepted',
+                title: 'Booking Accepted! ✅',
+                message: 'Your booking request has been accepted. Get ready for your appointment!',
+                data: { booking_id: id },
+                url: `/dashboard/bookings/${id}`,
+            })
+        } catch (err) {
+            console.error('[Booking Accept] Notification failed:', err)
+        }
 
         return NextResponse.json({
             success: true,

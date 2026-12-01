@@ -83,6 +83,35 @@ export function DisputesClient({ initialDisputes }: DisputesClientProps) {
 
             if (error) throw error
 
+            if (status === 'resolved' && selectedDispute && selectedDispute.id === disputeId) {
+                const targetUserIds = [selectedDispute.client_id, selectedDispute.talent_id].filter(Boolean)
+                if (targetUserIds.length > 0) {
+                    try {
+                        await fetch('/api/notifications/dispatch', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            keepalive: true,
+                            body: JSON.stringify({
+                                type: 'dispute_resolved',
+                                title: 'Dispute Resolved ✅',
+                                message: resolutionNotes?.trim()
+                                    ? `Dispute "${selectedDispute.title}" has been resolved: ${resolutionNotes.trim()}`
+                                    : `Dispute "${selectedDispute.title}" has been resolved by our moderation team.`,
+                                data: {
+                                    dispute_id: disputeId,
+                                    booking_id: selectedDispute.booking_id,
+                                    resolution: resolution || null,
+                                },
+                                url: '/dashboard/disputes',
+                                targets: { userIds: targetUserIds },
+                            }),
+                        })
+                    } catch (dispatchError) {
+                        console.error('[Admin Dispute] Notification dispatch failed:', dispatchError)
+                    }
+                }
+            }
+
             toast.success(`Dispute ${status === 'resolved' ? 'resolved' : 'updated'}`)
             router.refresh()
         } catch (error) {

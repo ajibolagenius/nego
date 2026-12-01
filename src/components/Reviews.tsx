@@ -369,17 +369,28 @@ export function WriteReviewModal({ bookingId, talentId, clientId, onReviewSubmit
 
             // Notify the talent — one call covers in-app, push, and email,
             // each gated by the talent's own notification preferences.
-            fetch('/api/notifications/dispatch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    type: 'review_received',
-                    title: `New ${rating}-Star Review! ⭐`,
-                    message: `${clientData?.display_name || 'A client'} left you a ${rating}-star review.`,
-                    data: { booking_id: bookingId, rating, client_id: clientId },
-                    url: `/dashboard/talent`,
-                }),
-            }).catch(err => console.error('[WriteReviewModal] Notification dispatch failed:', err))
+            try {
+                await fetch('/api/notifications/dispatch', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    keepalive: true,
+                    body: JSON.stringify({
+                        type: 'review_received',
+                        title: `New ${rating}-Star Review! ⭐`,
+                        message: `${clientData?.display_name || 'A client'} left you a ${rating}-star review.`,
+                        data: {
+                            booking_id: bookingId,
+                            rating,
+                            client_id: clientId,
+                            client_name: clientData?.display_name || 'A client',
+                            comment: comment.trim() || '',
+                        },
+                        url: `/dashboard/talent`,
+                    }),
+                })
+            } catch (err) {
+                console.error('[WriteReviewModal] Notification dispatch failed:', err)
+            }
 
             onReviewSubmit(data)
             onClose?.()

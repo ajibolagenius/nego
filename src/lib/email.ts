@@ -783,6 +783,44 @@ export const emailTemplates = {
         }
     },
 
+    disputeResolved: (name: string, title: string, message: string, url?: string) => {
+        const safeName = escapeHtml(name)
+        const safeTitle = escapeHtml(title)
+        const safeMessage = escapeHtml(message)
+        const safePath = sanitizeRelativePath(url, '/dashboard/disputes')
+        return {
+            subject: '✅ Dispute Resolved - Nego',
+            html: emailWrapper(`
+      <div style="text-align: center; margin-bottom: 24px;">
+        <span style="font-size: 48px;">✅</span>
+      </div>
+
+      <h1 style="${styles.heading}; text-align: center; color: #22c55e;">
+        ${safeTitle}
+      </h1>
+
+      <p style="${styles.text}; text-align: center;">
+        Hi ${safeName}, a dispute involving your booking has been resolved.
+      </p>
+
+      <div style="${styles.card}">
+        <p style="color: rgba(255,255,255,0.5); font-size: 13px; margin: 0 0 8px 0;">
+          RESOLUTION
+        </p>
+        <p style="color: rgba(255,255,255,0.85); font-size: 14px; margin: 0; line-height: 1.6;">
+          ${safeMessage}
+        </p>
+      </div>
+
+      <div style="text-align: center; margin: 32px 0;">
+        <a href="${APP_URL}${escapeHtml(safePath)}" style="${styles.button}">
+          View Dispute →
+        </a>
+      </div>
+    `),
+        }
+    },
+
     gift: (name: string, type: string, message: string) => {
         const isSent = type === 'gift_sent'
         const safeName = escapeHtml(name)
@@ -937,7 +975,7 @@ export function getTemplateForNotification(
             return emailTemplates.newBooking(
                 name,
                 (data?.client_name as string) || 'A client',
-                (data?.amount as number) || 0,
+                Number(data?.amount ?? data?.total_price ?? 0),
                 (data?.booking_id as string) || ''
             )
 
@@ -969,6 +1007,9 @@ export function getTemplateForNotification(
         case 'dispute_filed':
             return emailTemplates.disputeFiled(name, title, message, url)
 
+        case 'dispute_resolved':
+            return emailTemplates.disputeResolved(name, title, message, url)
+
         case 'gift_sent':
         case 'gift_received':
             return emailTemplates.gift(name, type, message)
@@ -979,7 +1020,8 @@ export function getTemplateForNotification(
         case 'review_received': {
             const rating = (data?.rating as number) || 5
             const clientName = (data?.client_name as string) || 'A client'
-            return emailTemplates.reviewReceived(name, clientName, rating, '')
+            const comment = typeof data?.comment === 'string' ? data.comment : ''
+            return emailTemplates.reviewReceived(name, clientName, rating, comment)
         }
 
         case 'verification_approved':

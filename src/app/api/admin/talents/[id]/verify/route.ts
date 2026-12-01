@@ -100,14 +100,18 @@ export async function POST(
         })
 
         // Notify talent they've been verified
-        notifyUser({
-            userId: talentId,
-            type: 'talent_verified',
-            title: 'You\'re Verified! ✅',
-            message: 'Congratulations! Your profile has been verified by the Nego team. Clients can now see your verified badge.',
-            data: { talent_id: talentId },
-            url: '/dashboard/talent',
-        }).catch(err => console.error('[Talent Verify] Notification failed:', err))
+        try {
+            await notifyUser({
+                userId: talentId,
+                type: 'talent_verified',
+                title: 'You\'re Verified! ✅',
+                message: 'Congratulations! Your profile has been verified by the Nego team. Clients can now see your verified badge.',
+                data: { talent_id: talentId },
+                url: '/dashboard/talent',
+            })
+        } catch (err) {
+            console.error('[Talent Verify] Notification failed:', err)
+        }
 
         return NextResponse.json({
             success: true,
