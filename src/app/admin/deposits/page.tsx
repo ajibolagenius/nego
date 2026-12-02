@@ -19,11 +19,12 @@ interface DepositRequest {
     admin_notes: string | null
     created_at: string
     profiles: {
-        email: string
-        full_name: string
-        username: string
-        avatar_url: string
-    }
+        email: string | null
+        full_name: string | null
+        display_name: string | null
+        username: string | null
+        avatar_url: string | null
+    } | null
 }
 
 export default function DepositsPage() {
@@ -66,6 +67,7 @@ export default function DepositsPage() {
                     profiles (
                         email,
                         full_name,
+                        display_name,
                         username,
                         avatar_url
                     )
@@ -98,6 +100,7 @@ export default function DepositsPage() {
 
             toast.success('Deposit approved and wallet credited')
             setReviewModalOpen(false)
+            await fetchDeposits()
         } catch (error) {
             console.error('Approval error:', error)
             toast.error(error instanceof Error ? error.message : 'An unknown error occurred')
@@ -129,6 +132,7 @@ export default function DepositsPage() {
             toast.success('Deposit rejected')
             setReviewModalOpen(false)
             setRejectReason('')
+            await fetchDeposits()
         } catch (error) {
             console.error('Rejection error:', error)
             toast.error(error instanceof Error ? error.message : 'An unknown error occurred')
@@ -239,7 +243,7 @@ export default function DepositsPage() {
                                                 </div>
                                                 <div>
                                                     <div className="text-white font-medium">
-                                                        {deposit.profiles?.full_name || 'Unknown'}
+                                                        {deposit.profiles?.full_name || deposit.profiles?.display_name || 'Unknown'}
                                                     </div>
                                                     <div className="text-xs text-white/40">
                                                         @{deposit.profiles?.username || 'user'}
@@ -357,7 +361,7 @@ export default function DepositsPage() {
                                             <div className="w-6 h-6 rounded-full bg-[#df2531] flex items-center justify-center text-xs font-bold text-white">
                                                 {(selectedDeposit.profiles?.email && selectedDeposit.profiles.email.length > 0) ? selectedDeposit.profiles.email.charAt(0).toUpperCase() : '?'}
                                             </div>
-                                            <p className="text-white font-medium">{selectedDeposit.profiles?.full_name || 'Unknown'}</p>
+                                            <p className="text-white font-medium">{selectedDeposit.profiles?.full_name || selectedDeposit.profiles?.display_name || 'Unknown'}</p>
                                         </div>
                                     </div>
 

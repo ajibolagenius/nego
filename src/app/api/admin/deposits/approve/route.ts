@@ -179,8 +179,13 @@ export async function POST(request: Request) {
                 description: `Manual Deposit: ${depositRequest.reference || 'Bank Transfer'}`,
                 created_at: new Date().toISOString(),
                 status: 'completed',
-                currency: 'NGN',
                 coins: coinsToAdd,
+                metadata: {
+                    currency: 'NGN',
+                    source: 'manual_deposit',
+                    deposit_amount_ngn: depositRequest.amount,
+                    approved_by: user.id,
+                },
             })
 
         if (transactionError) {
