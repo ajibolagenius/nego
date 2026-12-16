@@ -319,8 +319,7 @@ export default function DepositsPage() {
                                             <div className="h-4 bg-white/5 rounded w-full"></div>
                                         </td>
                                     </tr>
-                                    )
-                                })
+                                ))
                             ) : filteredDeposits.length === 0 ? (
                                 <tr>
                                     <td colSpan={6} className="px-6 py-12 text-center text-white/40">
