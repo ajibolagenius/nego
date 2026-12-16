@@ -125,6 +125,7 @@ function PaymentModal({
 
     const [selectedProvider, setSelectedProvider] = useState<PaymentProvider>('bank_transfer')
     const [proofFile, setProofFile] = useState<File | null>(null)
+    const [depositReference, setDepositReference] = useState('')
 
     const publicKey = process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || ''
     const isPaystackConfigured = publicKey && publicKey !== 'pk_test_your_paystack_public_key'
@@ -155,6 +156,11 @@ function PaymentModal({
 
     const handlePayment = async () => {
         if (selectedProvider === 'bank_transfer') {
+            const trimmedReference = depositReference.trim()
+            if (!/^[a-zA-Z0-9_.\-/]{6,120}$/.test(trimmedReference)) {
+                setError('Please enter a valid Session ID or Transaction Reference (6–120 characters) from your full receipt.')
+                return
+            }
             if (!proofFile) {
                 setError('Please upload a proof of payment')
                 return
@@ -184,6 +190,7 @@ function PaymentModal({
                     body: JSON.stringify({
                         amount: pkg.price,
                         proofUrl: publicUrl,
+                        reference: trimmedReference,
                     }),
                 })
 
@@ -379,8 +386,34 @@ function PaymentModal({
                                 </div>
                             </div>
 
+                            <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200/90 space-y-1.5">
+                                <p className="font-semibold text-amber-300">Full Receipt Required</p>
+                                <p>Please upload the <strong>full transaction receipt</strong> (e.g., OPay Share Receipt image) clearly showing:</p>
+                                <ul className="list-disc pl-4 space-y-0.5 text-white/80">
+                                    <li>Recipient: Nego Entertainment (Moniepoint 8118745886)</li>
+                                    <li>Transfer amount &amp; date/time</li>
+                                    <li>Session ID / Transaction Reference</li>
+                                </ul>
+                                <p className="text-red-300/90">Summary screens (e.g., &ldquo;Transfer successful&rdquo; without recipient details &amp; Session ID) will be rejected.</p>
+                            </div>
+
                             <div>
-                                <label className="block text-sm text-white/70 mb-2">Upload Proof of Payment</label>
+                                <label htmlFor="deposit-reference" className="block text-sm text-white/70 mb-1.5">
+                                    Session ID / Transaction Reference <span className="text-[#df2531]">*</span>
+                                </label>
+                                <input
+                                    id="deposit-reference"
+                                    type="text"
+                                    value={depositReference}
+                                    onChange={(e) => setDepositReference(e.target.value)}
+                                    placeholder="e.g. APT00003... or bank reference"
+                                    maxLength={120}
+                                    className="w-full rounded-xl bg-black/40 border border-white/10 px-3 py-2 text-sm text-white placeholder:text-white/30 focus:border-[#df2531] focus:outline-none"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-sm text-white/70 mb-2">Upload Proof of Payment <span className="text-[#df2531]">*</span></label>
                                 <input
                                     type="file"
                                     accept="image/*"

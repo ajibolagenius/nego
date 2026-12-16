@@ -2,7 +2,8 @@
 
 import {
     Bank, CheckCircle, XCircle, Clock, MagnifyingGlass,
-    ArrowUpRight, ArrowsClockwise, ImageSquare, CalendarBlank
+    ArrowUpRight, ArrowsClockwise, ImageSquare, CalendarBlank,
+    Warning, ShieldCheck, Receipt, X
 } from '@phosphor-icons/react'
 import Image from 'next/image'
 import { useState, useEffect } from 'react'
@@ -27,16 +28,78 @@ interface DepositRequest {
     } | null
 }
 
+const VERIFICATION_CHECKLIST_ITEMS = [
+    {
+        id: 'full_receipt',
+        label: 'Full receipt uploaded (not a summary screen) showing recipient: Nego Entertainment — Moniepoint 8118745886',
+    },
+    {
+        id: 'reference_visible',
+        label: 'Session ID / Transaction Reference is clearly visible on the receipt',
+    },
+    {
+        id: 'statement_matched',
+        label: 'Matching Naira credit alert confirmed on Moniepoint bank statement',
+    },
+] as const
+
+const QUICK_REJECT_REASONS = [
+    'Incomplete proof: please upload full transaction receipt showing recipient account and Session ID (not a summary screen)',
+    'Transfer not found on Moniepoint bank statement',
+    'Declared amount does not match receipt',
+] as const
+
+function getUserIdentity(profiles: DepositRequest['profiles']) {
+    const displayName = profiles?.display_name?.trim() || ''
+    const fullName = profiles?.full_name?.trim() || ''
+    const primaryName = displayName || fullName || 'Unknown'
+    const secondaryFullName =
+        displayName && fullName && displayName.toLowerCase() !== fullName.toLowerCase()
+            ? fullName
+            : null
+    const avatarSource = displayName || fullName || profiles?.email || '?'
+    return {
+        primaryName,
+        secondaryFullName,
+        username: profiles?.username?.trim() || null,
+        email: profiles?.email?.trim() || null,
+        initial: avatarSource.charAt(0).toUpperCase(),
+    }
+}
+
 export default function DepositsPage() {
     const supabase = createClient()
     const [deposits, setDeposits] = useState<DepositRequest[]>([])
     const [loading, setLoading] = useState(true)
     const [filter, setFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('pending')
+    const [searchQuery, setSearchQuery] = useState('')
     const [processingId, setProcessingId] = useState<string | null>(null)
     const [reviewModalOpen, setReviewModalOpen] = useState(false)
     const [selectedDeposit, setSelectedDeposit] = useState<DepositRequest | null>(null)
     const [rejectReason, setRejectReason] = useState('')
     const [lightboxImage, setLightboxImage] = useState<string | null>(null)
+    const [checks, setChecks] = useState({
+        full_receipt: false,
+        reference_visible: false,
+        statement_matched: false,
+    })
+
+    const allChecksConfirmed = checks.full_receipt && checks.reference_visible && checks.statement_matched
+
+    const resetReviewChecks = () => {
+        setChecks({
+            full_receipt: false,
+            reference_visible: false,
+            statement_matched: false,
+        })
+    }
+
+    const closeReviewModal = () => {
+        setReviewModalOpen(false)
+        setSelectedDeposit(null)
+        setRejectReason('')
+        resetReviewChecks()
+    }
 
     useEffect(() => {
         fetchDeposits()
@@ -60,22 +123,10 @@ export default function DepositsPage() {
 
     const fetchDeposits = async () => {
         try {
-            const { data, error } = await supabase
-                .from('deposit_requests')
-                .select(`
-                    *,
-                    profiles (
-                        email,
-                        full_name,
-                        display_name,
-                        username,
-                        avatar_url
-                    )
-                `)
-                .order('created_at', { ascending: false })
-
-            if (error) throw error
-            setDeposits(data || [])
+            const response = await fetch('/api/admin/deposits', { cache: 'no-store' })
+            const data = await response.json()
+            if (!response.ok) throw new Error(data.error || 'Failed to load deposits')
+            setDeposits(data.deposits || [])
         } catch (error) {
             console.error('Error fetching deposits:', error)
             toast.error('Failed to load deposits')
@@ -85,6 +136,10 @@ export default function DepositsPage() {
     }
 
     const handleApprove = async (deposit: DepositRequest) => {
+        if (!allChecksConfirmed) {
+            toast.error('Please complete all verification checks before approving')
+            return
+        }
         if (!confirm(`Are you sure you want to approve this deposit of ₦${deposit.amount.toLocaleString()}?`)) return
 
         setProcessingId(deposit.id)
@@ -99,7 +154,7 @@ export default function DepositsPage() {
             if (!response.ok) throw new Error(data.error || 'Failed to approve')
 
             toast.success('Deposit approved and wallet credited')
-            setReviewModalOpen(false)
+            closeReviewModal()
             await fetchDeposits()
         } catch (error) {
             console.error('Approval error:', error)
@@ -130,8 +185,7 @@ export default function DepositsPage() {
             if (!response.ok) throw new Error(data.error || 'Failed to reject')
 
             toast.success('Deposit rejected')
-            setReviewModalOpen(false)
-            setRejectReason('')
+            closeReviewModal()
             await fetchDeposits()
         } catch (error) {
             console.error('Rejection error:', error)
@@ -145,11 +199,31 @@ export default function DepositsPage() {
         setSelectedDeposit(deposit)
         setReviewModalOpen(true)
         setRejectReason('')
+        resetReviewChecks()
     }
 
-    const filteredDeposits = deposits.filter(d =>
-        filter === 'all' ? true : d.status === filter
-    )
+    const filteredDeposits = deposits.filter(d => {
+        const matchesStatus = filter === 'all' ? true : d.status === filter
+        if (!matchesStatus) return false
+
+        const q = searchQuery.trim().toLowerCase()
+        if (!q) return true
+
+        const haystack = [
+            d.profiles?.display_name,
+            d.profiles?.full_name,
+            d.profiles?.username,
+            d.profiles?.email,
+            d.reference,
+            d.id,
+            String(d.amount),
+        ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+
+        return haystack.includes(q)
+    })
 
     const formatNaira = (amount: number) => {
         return new Intl.NumberFormat('en-NG', {
@@ -172,7 +246,29 @@ export default function DepositsPage() {
                     </p>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                    <div className="relative flex-1 min-w-[220px] sm:w-72">
+                        <MagnifyingGlass size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-white/40" aria-hidden="true" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Search name, email, ref, amount..."
+                            aria-label="Search deposit requests"
+                            className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-8 py-2 text-sm text-white placeholder:text-white/40 focus:border-[#df2531] focus:outline-none"
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                onClick={() => setSearchQuery('')}
+                                aria-label="Clear search"
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-white/40 hover:text-white"
+                            >
+                                <X size={14} />
+                            </button>
+                        )}
+                    </div>
+
                     <button
                         onClick={() => {
                             setLoading(true)
@@ -223,7 +319,8 @@ export default function DepositsPage() {
                                             <div className="h-4 bg-white/5 rounded w-full"></div>
                                         </td>
                                     </tr>
-                                ))
+                                    )
+                                })
                             ) : filteredDeposits.length === 0 ? (
                                 <tr>
                                     <td colSpan={6} className="px-6 py-12 text-center text-white/40">
@@ -234,34 +331,53 @@ export default function DepositsPage() {
                                     </td>
                                 </tr>
                             ) : (
-                                filteredDeposits.map((deposit) => (
+                                filteredDeposits.map((deposit) => {
+                                    const identity = getUserIdentity(deposit.profiles)
+                                    return (
                                     <tr key={deposit.id} className="hover:bg-white/5 transition-colors group">
                                         <td className="px-6 py-4">
                                             <div className="flex items-center gap-3">
-                                                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#df2531] to-[#9a1b23] flex items-center justify-center text-white font-bold text-xs">
-                                                    {(deposit.profiles?.email && deposit.profiles.email.length > 0) ? deposit.profiles.email.charAt(0).toUpperCase() : '?'}
+                                                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#df2531] to-[#9a1b23] flex items-center justify-center text-white font-bold text-xs shrink-0">
+                                                    {identity.initial}
                                                 </div>
-                                                <div>
-                                                    <div className="text-white font-medium">
-                                                        {deposit.profiles?.full_name || deposit.profiles?.display_name || 'Unknown'}
+                                                <div className="min-w-0">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className="text-white font-medium">{identity.primaryName}</span>
+                                                        {identity.secondaryFullName && (
+                                                            <span className="text-[11px] text-white/60 bg-white/5 border border-white/10 px-1.5 py-0.5 rounded">
+                                                                {identity.secondaryFullName}
+                                                            </span>
+                                                        )}
                                                     </div>
-                                                    <div className="text-xs text-white/40">
-                                                        @{deposit.profiles?.username || 'user'}
+                                                    <div className="text-xs text-white/40 truncate">
+                                                        {identity.email || (identity.username ? `@${identity.username}` : 'No email')}
+                                                        {identity.email && identity.username ? ` · @${identity.username}` : ''}
                                                     </div>
                                                 </div>
                                             </div>
                                         </td>
                                         <td className="px-6 py-4 text-white font-bold">
-                                            {formatNaira(deposit.amount)}
+                                            <div>{formatNaira(deposit.amount)}</div>
+                                            <div className="text-[11px] font-normal text-white/40">
+                                                {Math.floor(deposit.amount / 10).toLocaleString()} coins
+                                            </div>
                                         </td>
                                         <td className="px-6 py-4">
-                                            <button
-                                                onClick={() => setLightboxImage(deposit.proof_url)}
-                                                className="inline-flex items-center gap-1 text-[#df2531] hover:underline text-xs bg-[#df2531]/10 px-2 py-1 rounded-md border border-[#df2531]/20"
-                                            >
-                                                <ImageSquare size={14} weight="duotone" />
-                                                View Proof
-                                            </button>
+                                            <div className="flex flex-col items-start gap-1">
+                                                <button
+                                                    onClick={() => setLightboxImage(deposit.proof_url)}
+                                                    className="inline-flex items-center gap-1 text-[#df2531] hover:underline text-xs bg-[#df2531]/10 px-2 py-1 rounded-md border border-[#df2531]/20"
+                                                >
+                                                    <ImageSquare size={14} weight="duotone" />
+                                                    View Proof
+                                                </button>
+                                                {deposit.reference && (
+                                                    <span className="inline-flex items-center gap-1 text-[11px] text-white/50 font-mono">
+                                                        <Receipt size={12} className="text-white/40" />
+                                                        {deposit.reference}
+                                                    </span>
+                                                )}
+                                            </div>
                                         </td>
                                         <td className="px-6 py-4">
                                             <div className="flex items-center gap-2 text-xs">
@@ -300,7 +416,8 @@ export default function DepositsPage() {
                                             )}
                                         </td>
                                     </tr>
-                                ))
+                                    )
+                                })
                             )}
                         </tbody>
                     </table>
@@ -308,17 +425,19 @@ export default function DepositsPage() {
             </div>
 
             {/* Review Modal */}
-            {reviewModalOpen && selectedDeposit && (
+            {reviewModalOpen && selectedDeposit && (() => {
+                const modalIdentity = getUserIdentity(selectedDeposit.profiles)
+                return (
                 <div
                     className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
-                    onClick={() => setReviewModalOpen(false)}
-                    onKeyDown={(e) => { if (e.key === 'Escape') setReviewModalOpen(false); }}
+                    onClick={closeReviewModal}
+                    onKeyDown={(e) => { if (e.key === 'Escape') closeReviewModal(); }}
                     role="button"
                     tabIndex={0}
                     aria-label="Close modal"
                 >
                     <div
-                        className="bg-[#0a0a0f] border border-white/10 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl"
+                        className="bg-[#0a0a0f] border border-white/10 rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl"
                         onClick={e => e.stopPropagation()}
                         onKeyDown={e => e.stopPropagation()}
                         role="dialog"
@@ -326,15 +445,15 @@ export default function DepositsPage() {
                     >
                         <div className="p-6 border-b border-white/10 flex justify-between items-center">
                             <h2 className="text-xl font-bold text-white">Review Deposit Request</h2>
-                            <button onClick={() => setReviewModalOpen(false)} className="text-white/40 hover:text-white">
+                            <button onClick={closeReviewModal} className="text-white/40 hover:text-white">
                                 <XCircle size={24} />
                             </button>
                         </div>
 
-                        <div className="flex flex-col md:flex-row h-[500px]">
+                        <div className="flex flex-col md:flex-row max-h-[80vh]">
                             {/* Proof Preview */}
-                            <div className="w-full md:w-1/2 bg-black/50 p-4 border-b md:border-b-0 md:border-r border-white/10 flex items-center justify-center relative group">
-                                <div className="relative w-full h-full min-h-[200px] rounded-lg overflow-hidden border border-white/10">
+                            <div className="w-full md:w-1/2 bg-black/50 p-4 border-b md:border-b-0 md:border-r border-white/10 flex items-center justify-center relative group min-h-[260px]">
+                                <div className="relative w-full h-full min-h-[240px] rounded-lg overflow-hidden border border-white/10">
                                     <Image
                                         src={selectedDeposit.proof_url}
                                         alt="Proof of payment"
@@ -353,46 +472,98 @@ export default function DepositsPage() {
                             </div>
 
                             {/* Details & Actions */}
-                            <div className="w-full md:w-1/2 p-6 flex flex-col h-full overflow-y-auto">
+                            <div className="w-full md:w-1/2 p-6 flex flex-col overflow-y-auto">
                                 <div className="space-y-4 flex-1">
                                     <div>
                                         <label className="text-xs text-white/40 uppercase font-bold tracking-wider">User</label>
-                                        <div className="flex items-center gap-2 mt-1">
-                                            <div className="w-6 h-6 rounded-full bg-[#df2531] flex items-center justify-center text-xs font-bold text-white">
-                                                {(selectedDeposit.profiles?.email && selectedDeposit.profiles.email.length > 0) ? selectedDeposit.profiles.email.charAt(0).toUpperCase() : '?'}
+                                        <div className="flex items-start gap-2.5 mt-1">
+                                            <div className="w-7 h-7 rounded-full bg-[#df2531] flex items-center justify-center text-xs font-bold text-white shrink-0 mt-0.5">
+                                                {modalIdentity.initial}
                                             </div>
-                                            <p className="text-white font-medium">{selectedDeposit.profiles?.full_name || selectedDeposit.profiles?.display_name || 'Unknown'}</p>
+                                            <div className="min-w-0">
+                                                <p className="text-white font-medium">
+                                                    {modalIdentity.primaryName}
+                                                    {modalIdentity.secondaryFullName && (
+                                                        <span className="text-white/60 font-normal"> ({modalIdentity.secondaryFullName})</span>
+                                                    )}
+                                                </p>
+                                                <p className="text-xs text-white/50 truncate">
+                                                    {modalIdentity.email || 'No email'}
+                                                    {modalIdentity.username ? ` · @${modalIdentity.username}` : ''}
+                                                </p>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="text-xs text-white/40 uppercase font-bold tracking-wider">Amount Declared</label>
+                                            <p className="text-xl font-bold text-white mt-1">{formatNaira(selectedDeposit.amount)}</p>
+                                        </div>
+
+                                        <div>
+                                            <label className="text-xs text-white/40 uppercase font-bold tracking-wider">Estimated Coins</label>
+                                            <div className="flex items-center gap-1.5 mt-1 text-green-400 font-bold text-lg">
+                                                <Coin size={16} weight="fill" />
+                                                {Math.floor(selectedDeposit.amount / 10).toLocaleString()}
+                                            </div>
                                         </div>
                                     </div>
 
                                     <div>
-                                        <label className="text-xs text-white/40 uppercase font-bold tracking-wider">Amount Declared</label>
-                                        <p className="text-2xl font-bold text-white mt-1">{formatNaira(selectedDeposit.amount)}</p>
-                                        <p className="text-xs text-[#df2531]">
-                                            Last 10 transactions average: ₦0 (New user protection check recommended)
+                                        <label className="text-xs text-white/40 uppercase font-bold tracking-wider">Session ID / Reference</label>
+                                        <p className="text-sm text-white/80 font-mono mt-1 break-all bg-white/5 border border-white/10 rounded-lg px-3 py-2">
+                                            {selectedDeposit.reference || 'Not provided (legacy)'}
                                         </p>
                                     </div>
 
-                                    <div>
-                                        <label className="text-xs text-white/40 uppercase font-bold tracking-wider">Estimated Coins</label>
-                                        <div className="flex items-center gap-2 mt-1 text-green-400 font-bold">
-                                            <Coin size={16} weight="fill" />
-                                            {Math.floor(selectedDeposit.amount / 10).toLocaleString()} coins
+                                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 space-y-2.5">
+                                        <div className="flex items-center gap-2 text-amber-300 text-xs font-bold uppercase tracking-wider">
+                                            <ShieldCheck size={15} weight="duotone" />
+                                            Mandatory Verification Policy
+                                        </div>
+                                        <div className="space-y-2">
+                                            {VERIFICATION_CHECKLIST_ITEMS.map((item) => (
+                                                <label key={item.id} className="flex items-start gap-2 text-xs text-white/80 cursor-pointer select-none">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={checks[item.id]}
+                                                        onChange={(e) => setChecks(prev => ({ ...prev, [item.id]: e.target.checked }))}
+                                                        className="mt-0.5 accent-[#df2531] shrink-0"
+                                                    />
+                                                    <span>{item.label}</span>
+                                                </label>
+                                            ))}
                                         </div>
                                     </div>
 
-                                    <div className="pt-4 border-t border-white/10">
+                                    <div className="pt-3 border-t border-white/10">
                                         <label className="block text-xs text-white/40 uppercase font-bold tracking-wider mb-2">Rejection Reason</label>
+                                        <div className="flex flex-wrap gap-1.5 mb-2">
+                                            {QUICK_REJECT_REASONS.map((quickReason, idx) => (
+                                                <button
+                                                    key={idx}
+                                                    type="button"
+                                                    onClick={() => setRejectReason(quickReason)}
+                                                    className="text-[11px] text-left bg-white/5 hover:bg-red-500/10 border border-white/10 hover:border-red-500/30 text-white/70 hover:text-red-300 px-2 py-1 rounded-md transition-colors flex items-center gap-1"
+                                                >
+                                                    <Warning size={11} className="shrink-0" />
+                                                    <span>
+                                                        {idx === 0 ? 'Incomplete receipt' : idx === 1 ? 'Not on statement' : 'Amount mismatch'}
+                                                    </span>
+                                                </button>
+                                            ))}
+                                        </div>
                                         <textarea
                                             value={rejectReason}
                                             onChange={(e) => setRejectReason(e.target.value)}
                                             placeholder="Required only if rejecting..."
-                                            className="w-full bg-white/5 border border-white/10 rounded-lg p-3 text-white text-sm focus:border-[#df2531] focus:outline-none min-h-[80px]"
+                                            className="w-full bg-white/5 border border-white/10 rounded-lg p-3 text-white text-sm focus:border-[#df2531] focus:outline-none min-h-[72px]"
                                         />
                                     </div>
                                 </div>
 
-                                <div className="flex gap-3 mt-6 pt-6 border-t border-white/10">
+                                <div className="flex gap-3 mt-5 pt-4 border-t border-white/10">
                                     <button
                                         onClick={handleReject}
                                         disabled={processingId === selectedDeposit.id || !rejectReason.trim()}
@@ -402,7 +573,8 @@ export default function DepositsPage() {
                                     </button>
                                     <button
                                         onClick={() => handleApprove(selectedDeposit)}
-                                        disabled={processingId === selectedDeposit.id}
+                                        disabled={processingId === selectedDeposit.id || !allChecksConfirmed}
+                                        title={!allChecksConfirmed ? 'Complete all verification checks first' : undefined}
                                         className="flex-1 py-3 rounded-xl bg-green-500 hover:bg-green-600 text-white font-bold shadow-lg shadow-green-500/20 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                                     >
                                         {processingId === selectedDeposit.id ? 'Processing...' : 'Approve & Credit'}
@@ -412,7 +584,8 @@ export default function DepositsPage() {
                         </div>
                     </div>
                 </div>
-            )}
+                )
+            })()}
 
             {/* Lightbox Modal */}
             {lightboxImage && (

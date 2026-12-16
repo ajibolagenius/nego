@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { logAdminAction, getClientIP, getUserAgent } from '@/lib/admin/audit-log'
 import { notifyUser } from '@/lib/notifications'
 import { createApiClient } from '@/lib/supabase/api'
 import { createClient as createServerClient } from '@/lib/supabase/server'
@@ -67,6 +68,20 @@ export async function POST(request: Request) {
                     amount: result.coins_added,
                 },
                 url: '/dashboard/wallet',
+            })
+
+            await logAdminAction({
+                admin_id: user.id,
+                action: 'APPROVE_DEPOSIT',
+                resource_type: 'deposit',
+                resource_id: requestId,
+                details: {
+                    user_id: result.user_id,
+                    amount_ngn: result.amount,
+                    coins_added: result.coins_added,
+                },
+                ip_address: getClientIP(request.headers),
+                user_agent: getUserAgent(request.headers),
             })
 
             return NextResponse.json({ success: true, coinsAdded: result.coins_added })
@@ -202,6 +217,20 @@ export async function POST(request: Request) {
                 amount: coinsToAdd,
             },
             url: '/dashboard/wallet',
+        })
+
+        await logAdminAction({
+            admin_id: user.id,
+            action: 'APPROVE_DEPOSIT',
+            resource_type: 'deposit',
+            resource_id: requestId,
+            details: {
+                user_id: depositRequest.user_id,
+                amount_ngn: depositRequest.amount,
+                coins_added: coinsToAdd,
+            },
+            ip_address: getClientIP(request.headers),
+            user_agent: getUserAgent(request.headers),
         })
 
         return NextResponse.json({ success: true, coinsAdded: coinsToAdd })

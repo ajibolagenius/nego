@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { logAdminAction, getClientIP, getUserAgent } from '@/lib/admin/audit-log'
 import { notifyUser } from '@/lib/notifications'
 import { createClient } from '@/lib/supabase/server'
 
@@ -64,6 +65,20 @@ export async function POST(request: Request) {
                 url: '/dashboard/wallet',
             })
         }
+
+        await logAdminAction({
+            admin_id: user.id,
+            action: 'REJECT_DEPOSIT',
+            resource_type: 'deposit',
+            resource_id: requestId,
+            details: {
+                user_id: requestData?.user_id,
+                amount_ngn: requestData?.amount,
+                reason: reason || 'Rejected by admin',
+            },
+            ip_address: getClientIP(request.headers),
+            user_agent: getUserAgent(request.headers),
+        })
 
         return NextResponse.json({ success: true })
 
